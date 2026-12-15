@@ -18,7 +18,7 @@ class Launcher : Form
     static readonly string[] DisplayModes = { "Windowed", "Fullscreen", "Fullscreen (Borderless)" };
     Dictionary<string, object> config = new Dictionary<string, object>();
     ProgressBar bar;
-    Button play, install, browse;
+    Button play, install, browse, useExisting;
     System.Drawing.Image bg;
     const string AppTitle = "nhl24plus v0.1-beta";
     // Options (launcher_settings.txt). Keys of removed options are ignored on load and never written.
@@ -74,7 +74,10 @@ class Launcher : Form
         statusLabel = new Label { Left = 12, Top = 262, Width = 436, Height = 20 };
         bar = new ProgressBar { Left = 12, Top = 288, Width = 436, Height = 16, Maximum = 1000 };
 
-        Controls.AddRange(new Control[] { play, install, roster, restore, options, tools, pathLabel, browse, statusLabel, bar });
+        useExisting = new Button { Text = "Use existing game files...", Left = 234, Top = 16, Width = 214, Height = 104 };
+        useExisting.Click += (s, e) => UseExistingInstall();
+
+        Controls.AddRange(new Control[] { play, install, useExisting, roster, restore, options, tools, pathLabel, browse, statusLabel, bar });
 
         DoubleBuffered = true;
         try
@@ -393,14 +396,30 @@ class Launcher : Form
 
     void RefreshInstalled()
     {
-        bool ok = GameInstalled();
+        bool ok = GameInstalled() || UseBundledGameFiles();
         foreach (Control c in Controls)
             if (c != pathLabel && c != statusLabel && c != bar && c != install && c.Text != "Change..." && c.Text != "Tools...")
-                c.Visible = ok;
+                c.Visible = c == useExisting ? !ok : ok;
         play.Enabled = ok;
         if (ok) install.SetBounds(12, 84, 214, 36);
-        else install.SetBounds(12, 16, 436, 104);
-        statusLabel.Text = ok || gameDir == null ? "" : "Select your NHL 24 game package to set the game up.";
+        else install.SetBounds(12, 16, 214, 104);
+        statusLabel.Text = ok || gameDir == null ? "" : "Install the game from your package, or pick an already extracted game.";
+    }
+
+    // game_files\eboot.bin next to launcher.exe (e.g. kept from an earlier install): use it without asking.
+    bool UseBundledGameFiles()
+    {
+        if (gameDir == null) return false;
+        string eboot = Path.Combine(GameFilesDir(), "eboot.bin");
+        if (!File.Exists(eboot) || !File.Exists(Path.Combine(GameFilesDir(), "sce_sys", "param.sfo"))) return false;
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(GamePathFile()));
+            File.WriteAllText(GamePathFile(), eboot);
+            Log("Found game files next to the launcher: " + eboot);
+            return true;
+        }
+        catch { return false; }
     }
 
     void InstallGame()

@@ -11,6 +11,8 @@ Install
 2. Start launcher.exe and click "Install game". Pick your own NHL 24 base game package
    (v1.00, CUSA37933 or CUSA37934). The game is extracted into game_files\ next to the launcher
    (about 40 GB free space needed).
+   Already have the game extracted? Click "Use existing game files" instead and pick its eboot.bin.
+   A game_files\ folder next to launcher.exe (with eboot.bin in it) is used automatically.
 3. Optional: "Install roster + CBA patch" installs the updated roster, contracts and salary cap.
    Your current files are backed up first, and "Restore backup" puts them back. The roster is active
    from the very first launch; the game's tutorials and intros still run.

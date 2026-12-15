@@ -25,7 +25,7 @@ Play NHL 24 (PS4) on Windows PC, using a custom launcher and optional roster + C
 
 1. Download `NHL24Plus.zip` from [Releases](../../releases).
 2. Extract the whole zip to a folder you can write to (not Program Files).
-3. Run `launcher.exe` and click **Install game**.
+3. Run `launcher.exe` and click **Install game**. Already have the game extracted? Click **Use existing game files** instead and pick its `eboot.bin`. A `game_files` folder next to `launcher.exe` is used automatically.
 4. Optional: click **Install roster + CBA patch**.
 5. Press **Play**.
 
