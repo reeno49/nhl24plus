@@ -13,19 +13,18 @@ class Launcher : Form
 {
     const string SettingsFile = "launcher_settings.txt";
     string gameDir;
-    Label pathLabel, statusLabel, header1, header2;
-    ComboBox display;
+    Label pathLabel, statusLabel;
+    string displayMode = "Windowed";
+    static readonly string[] DisplayModes = { "Windowed", "Fullscreen", "Fullscreen (Borderless)" };
     Dictionary<string, object> config = new Dictionary<string, object>();
     ProgressBar bar;
     Button play, install, browse;
     System.Drawing.Image bg;
-    CheckBox unlocked, skipPasses, profiling, diag;
-    bool uploadLog; // More options: log texture uploads (stutter diagnosis)
     const string AppTitle = "nhl24plus v0.1-beta";
-    bool skipFill = true; // More options: skip filling new render targets (on by default since v0.1-beta)
-    bool drawThread; // More options: record draws on a second thread (off by default)
-    bool gpuCore; // More options: a fast core of its own for the main draw thread (stage 19, off by default)
-    bool lockRes = true; // More options: keep the game at one resolution (on by default since v0.1-beta, also for settings files without the key)
+    // Options (launcher_settings.txt). Keys of removed options are ignored on load and never written.
+    bool unlocked = true, diag = true;
+    bool skipFill = true; // "Reduce stutter"
+    bool lockRes = true; // on by default, also for settings files without the key
 
     [STAThread]
     static void Main()
@@ -50,49 +49,32 @@ class Launcher : Form
     {
         Text = AppTitle;
         try { Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
-        ClientSize = new System.Drawing.Size(460, 414);
+        ClientSize = new System.Drawing.Size(460, 318);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
 
-        pathLabel = new Label { Left = 12, Top = 322, Width = 340, Height = 22, AutoEllipsis = true };
-        browse = new Button { Text = "Change...", Left = 352, Top = 316, Width = 96, Height = 28 };
-        browse.Click += (s, e) => Browse();
-
-        unlocked = new CheckBox { Text = "Unlocked frame rate", Left = 12, Top = 68, Width = 380, Checked = true };
-
-        skipPasses = new CheckBox { Text = "Skip depth-only passes (experimental)", Left = 12, Top = 96, Width = 380, Checked = false };
-        profiling = new CheckBox { Text = "Readback profiling counters", Left = 12, Top = 124, Width = 380, Checked = false };
-        diag = new CheckBox { Text = "Diagnostic logging", Left = 12, Top = 152, Width = 380, Checked = true };
-
-        play = new Button { Text = "Play", Left = 12, Top = 268, Width = 140, Height = 40 };
+        play = new Button { Text = "Play", Left = 12, Top = 16, Width = 436, Height = 56 };
         play.Click += (s, e) => Play();
-        var save = new Button { Text = "Save settings", Left = 160, Top = 268, Width = 140, Height = 40 };
-        save.Click += (s, e) => { Save(); };
 
-        var roster = new Button { Text = "Install roster + CBA patch", Left = 12, Top = 216, Width = 214, Height = 30 };
-        roster.Click += (s, e) => InstallRoster();
-        var restore = new Button { Text = "Restore backup...", Left = 234, Top = 216, Width = 214, Height = 30 };
-        restore.Click += (s, e) => Restore();
-
-        install = new Button { Text = "Install game...", Left = 308, Top = 268, Width = 140, Height = 40 };
+        install = new Button { Text = "Install game...", Left = 12, Top = 84, Width = 214, Height = 36 };
         install.Click += (s, e) => InstallGame();
-        statusLabel = new Label { Left = 12, Top = 358, Width = 436, Height = 18 };
-        bar = new ProgressBar { Left = 12, Top = 382, Width = 436, Height = 18, Maximum = 1000 };
-
-        header1 = new Label { Text = "Play options (applied at launch)", Left = 12, Top = 10, Width = 436, Height = 20 };
-        header2 = new Label { Text = "Roster and patches", Left = 12, Top = 190, Width = 330, Height = 20 };
-        var tools = new Button { Text = "Tools...", Left = 352, Top = 184, Width = 96, Height = 28 };
+        var roster = new Button { Text = "Install roster + CBA patch", Left = 234, Top = 84, Width = 214, Height = 36 };
+        roster.Click += (s, e) => InstallRoster();
+        var restore = new Button { Text = "Restore backup...", Left = 12, Top = 128, Width = 214, Height = 36 };
+        restore.Click += (s, e) => Restore();
+        var options = new Button { Text = "Options...", Left = 234, Top = 128, Width = 214, Height = 36 };
+        options.Click += (s, e) => ShowOptions();
+        var tools = new Button { Text = "Tools...", Left = 12, Top = 172, Width = 214, Height = 36 };
         tools.Click += (s, e) => ShowTools();
 
-        var displayLabel = new Label { Text = "Display:", Left = 12, Top = 38, Width = 80, Height = 24 };
-        display = new ComboBox { Left = 100, Top = 34, Width = 190, DropDownStyle = ComboBoxStyle.DropDownList, Font = new System.Drawing.Font("Segoe UI", 10f) };
-        display.Items.AddRange(new object[] { "Windowed", "Fullscreen", "Fullscreen (Borderless)" });
-        display.SelectedIndex = 0;
-        var more = new Button { Text = "More options...", Left = 300, Top = 32, Width = 148, Height = 30 };
-        more.Click += (s, e) => ShowAdvanced();
+        pathLabel = new Label { Left = 12, Top = 228, Width = 336, Height = 22, AutoEllipsis = true };
+        browse = new Button { Text = "Change...", Left = 352, Top = 224, Width = 96, Height = 28 };
+        browse.Click += (s, e) => Browse();
+        statusLabel = new Label { Left = 12, Top = 262, Width = 436, Height = 20 };
+        bar = new ProgressBar { Left = 12, Top = 288, Width = 436, Height = 16, Maximum = 1000 };
 
-        Controls.AddRange(new Control[] { tools, displayLabel, display, more, header1, header2, install, statusLabel, bar, roster, restore, pathLabel, browse, unlocked, skipPasses, profiling, diag, play, save });
+        Controls.AddRange(new Control[] { play, install, roster, restore, options, tools, pathLabel, browse, statusLabel, bar });
 
         DoubleBuffered = true;
         try
@@ -123,11 +105,7 @@ class Launcher : Form
             }
         }
         play.BackColor = System.Drawing.Color.FromArgb(30, 110, 220);
-        foreach (var h in new[] { header1, header2 })
-        {
-            h.Font = new System.Drawing.Font("Segoe UI Semibold", 9.5f);
-            h.ForeColor = System.Drawing.Color.FromArgb(150, 205, 255);
-        }
+        play.Font = new System.Drawing.Font("Segoe UI Semibold", 15f);
         pathLabel.Font = new System.Drawing.Font("Segoe UI Semibold", 9.5f);
         statusLabel.Font = new System.Drawing.Font("Segoe UI Semibold", 9.5f);
 
@@ -309,8 +287,12 @@ class Launcher : Form
         float scale = Math.Max((float)ClientSize.Width / bg.Width, (float)ClientSize.Height / bg.Height);
         float w = bg.Width * scale, h = bg.Height * scale;
         e.Graphics.DrawImage(bg, (ClientSize.Width - w) / 2, (ClientSize.Height - h) / 2, w, h);
-        using (var shade = new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(175, 0, 0, 0)))
+        // Dark veil so white text stays readable; heavier over the bright ice at the bottom.
+        using (var shade = new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(150, 0, 0, 0)))
             e.Graphics.FillRectangle(shade, ClientRectangle);
+        using (var grad = new System.Drawing.Drawing2D.LinearGradientBrush(ClientRectangle,
+            System.Drawing.Color.FromArgb(0, 0, 0, 0), System.Drawing.Color.FromArgb(120, 0, 0, 0), 90f))
+            e.Graphics.FillRectangle(grad, ClientRectangle);
     }
 
     string FindGameDir()
@@ -361,8 +343,8 @@ class Launcher : Form
         if (gameDir != null)
         {
             ReadConfig();
-            int i = display.Items.IndexOf(Cfg("GPU", "full_screen_mode", "Windowed"));
-            display.SelectedIndex = i < 0 ? 0 : i;
+            string m = Cfg("GPU", "full_screen_mode", "Windowed");
+            displayMode = Array.IndexOf(DisplayModes, m) >= 0 ? m : "Windowed";
         }
         string p = SettingsPath();
         if (p == null || !File.Exists(p)) return;
@@ -373,15 +355,10 @@ class Launcher : Form
             bool on = kv[1].Trim() == "1";
             switch (kv[0].Trim())
             {
-                case "unlocked": unlocked.Checked = on; break;
-                case "skip": skipPasses.Checked = on; break;
-                case "prof": profiling.Checked = on; break;
-                case "diag": diag.Checked = on; break;
-                case "uploadlog": uploadLog = on; break;
+                case "unlocked": unlocked = on; break;
+                case "diag": diag = on; break;
                 case "skipfill": skipFill = on; break;
                 case "lockres": lockRes = on; break;
-                case "gpucore": gpuCore = on; break;
-                case "drawthread": drawThread = on; break;
             }
         }
     }
@@ -391,13 +368,10 @@ class Launcher : Form
         string p = SettingsPath();
         if (p == null) { MessageBox.Show("Pick the game folder first."); return false; }
         File.WriteAllLines(p, new[] {
-            "unlocked=" + (unlocked.Checked ? "1" : "0"),
-            "skip=" + (skipPasses.Checked ? "1" : "0"),
-            "prof=" + (profiling.Checked ? "1" : "0"),
-            "diag=" + (diag.Checked ? "1" : "0"),
-            "uploadlog=" + (uploadLog ? "1" : "0"), "skipfill=" + (skipFill ? "1" : "0"),
-            "lockres=" + (lockRes ? "1" : "0"),
-            "gpucore=" + (gpuCore ? "1" : "0"), "drawthread=" + (drawThread ? "1" : "0") });
+            "unlocked=" + (unlocked ? "1" : "0"),
+            "diag=" + (diag ? "1" : "0"),
+            "skipfill=" + (skipFill ? "1" : "0"),
+            "lockres=" + (lockRes ? "1" : "0") });
         ApplyDisplay();
         return true;
     }
@@ -424,16 +398,8 @@ class Launcher : Form
             if (c != pathLabel && c != statusLabel && c != bar && c != install && c.Text != "Change..." && c.Text != "Tools...")
                 c.Visible = ok;
         play.Enabled = ok;
-        if (ok)
-        {
-            install.SetBounds(308, 268, 140, 40);
-            install.Text = "Reinstall game...";
-        }
-        else
-        {
-            install.SetBounds(12, 40, 436, 70);
-            install.Text = "Install game...";
-        }
+        if (ok) install.SetBounds(12, 84, 214, 36);
+        else install.SetBounds(12, 16, 436, 104);
         statusLabel.Text = ok || gameDir == null ? "" : "Select your NHL 24 game package to set the game up.";
     }
 
@@ -451,14 +417,6 @@ class Launcher : Form
             MessageBox.Show("That looks like the update package. Select the base game package (v1.00) first.");
             return;
         }
-        string updateFile = null;
-        if (MessageBox.Show("Do you also have the 1.60 update package?", "Update package", MessageBoxButtons.YesNo) == DialogResult.Yes)
-        {
-            using (var dlg = new OpenFileDialog { Title = "Select the NHL 24 update package", Filter = "PS4 package (*.pkg)|*.pkg", InitialDirectory = Path.GetDirectoryName(baseFile) })
-            {
-                if (dlg.ShowDialog() == DialogResult.OK) updateFile = dlg.FileName;
-            }
-        }
         string target = GameFilesDir();
         try
         {
@@ -470,7 +428,7 @@ class Launcher : Form
             }
         }
         catch { }
-        string msg = "Install the game from:\n" + baseFile + (updateFile != null ? "\n+ update: " + updateFile : "") + "\n\nInto: " + target;
+        string msg = "Install the game from:\n" + baseFile + "\n\nInto: " + target;
         if (MessageBox.Show(msg, "Install game", MessageBoxButtons.OKCancel) != DialogResult.OK) return;
         install.Enabled = false;
         browse.Enabled = false;
@@ -478,7 +436,6 @@ class Launcher : Form
         var worker = new Thread(() =>
         {
             bool ok = RunExtract(baseFile, target, "Installing base game");
-            if (ok && updateFile != null) ok = RunExtract(updateFile, target, "Installing update");
             BeginInvoke((Action)(() => FinishInstall(ok, target)));
         });
         worker.IsBackground = true;
@@ -1024,9 +981,12 @@ class Launcher : Form
     void ApplyDisplay()
     {
         ReadConfig();
-        string mode = (string)display.SelectedItem;
-        SetCfg("GPU", "full_screen_mode", mode);
-        SetCfg("GPU", "full_screen", mode != "Windowed");
+        SetCfg("GPU", "full_screen_mode", displayMode);
+        SetCfg("GPU", "full_screen", displayMode != "Windowed");
+        // Removed options: fixed values so an old config can't keep them on.
+        SetCfg("GPU", "window_width", 1280);
+        SetCfg("GPU", "window_height", 720);
+        SetCfg("Input", "motion_controls_enabled", false);
         WriteConfig();
     }
 
@@ -1394,14 +1354,14 @@ class Launcher : Form
         }
     }
 
-    void ShowAdvanced()
+    void ShowOptions()
     {
         if (!Ready()) return;
         ReadConfig();
         var white = System.Drawing.Color.White;
         var f = new Form
         {
-            Text = "More options",
+            Text = "Options",
             FormBorderStyle = FormBorderStyle.FixedDialog,
             MaximizeBox = false,
             MinimizeBox = false,
@@ -1410,112 +1370,116 @@ class Launcher : Form
             ForeColor = white,
             Font = new System.Drawing.Font("Segoe UI", 10f)
         };
+        bool loading = true;
+        Action commit = null;
         int y = 12;
         Action<string> head = t =>
         {
+            if (y > 12) y += 6;
             f.Controls.Add(new Label { Text = t, Left = 12, Top = y, Width = 416, Height = 22, ForeColor = System.Drawing.Color.FromArgb(150, 205, 255), Font = new System.Drawing.Font("Segoe UI Semibold", 10f) });
             y += 26;
         };
         Func<string, bool, CheckBox> chk = (t, v) =>
         {
             var c = new CheckBox { Text = t, Left = 24, Top = y, Width = 404, Height = 24, Checked = v };
+            c.CheckedChanged += (o, e) => { if (!loading) commit(); };
             f.Controls.Add(c);
             y += 26;
             return c;
         };
-        Func<string, int, int, int, NumericUpDown> num = (t, v, min, max) =>
+
+        head("Display");
+        var mode = new ComboBox { Left = 24, Top = y, Width = 220, DropDownStyle = ComboBoxStyle.DropDownList };
+        mode.Items.AddRange(DisplayModes);
+        mode.SelectedIndex = Math.Max(0, Array.IndexOf(DisplayModes, displayMode));
+        mode.SelectedIndexChanged += (o, e) => { if (!loading) commit(); };
+        f.Controls.Add(mode);
+        y += 32;
+        var vsync = chk("V-Sync", Cfg("GPU", "present_mode", "Mailbox") == "Fifo");
+        var unl = chk("Unlocked frame rate", unlocked);
+        var hdr = chk("HDR (if your display supports it)", Cfg("GPU", "hdr_allowed", false));
+        var fps = chk("FPS counter", Cfg("General", "show_fps_counter", false));
+
+        head("Picture");
+        var fsr = chk("FSR upscaling (not for 1080p screens)", Cfg("GPU", "fsr_enabled", false));
+        var rcas = chk("Sharpening (not for 1080p screens)", Cfg("GPU", "rcas_enabled", false));
+
+        y += 8;
+        f.Controls.Add(new Label { Text = "Volume", Left = 24, Top = y + 4, Width = 70, Height = 22 });
+        var vol = new TrackBar { Left = 96, Top = y, Width = 280, Minimum = 0, Maximum = 100, TickFrequency = 10, Value = Math.Max(0, Math.Min(100, Cfg("General", "volume_slider", 100))) };
+        var volText = new Label { Left = 380, Top = y + 4, Width = 48, Height = 22, Text = vol.Value.ToString() };
+        vol.ValueChanged += (o, e) => { volText.Text = vol.Value.ToString(); if (!loading) commit(); };
+        f.Controls.Add(vol);
+        f.Controls.Add(volText);
+        y += 40;
+
+        head("Game");
+        f.Controls.Add(new Label { Text = "PS4 profile name", Left = 24, Top = y + 2, Width = 150, Height = 22 });
+        string oldName = ReadProfileName();
+        var nameBox = new TextBox { Left = 180, Top = y, Width = 200, MaxLength = 16, Text = oldName };
+        f.Controls.Add(nameBox);
+        y += 32;
+        var trophy = chk("Hide trophy popups", Cfg("General", "trophy_popup_disabled", false));
+        var bgInput = chk("Background controller input", Cfg("Input", "background_controller_input", true));
+
+        head("Performance and fixes");
+        var lockr = chk("Lock resolution in replays and intros", lockRes);
+        var skip = chk("Reduce stutter", skipFill);
+        var cache = chk("Shader cache", Cfg("Vulkan", "pipeline_cache_enabled", true));
+        var redzone = chk("Crash fix for loading matches", Cfg("General", "redzone_patches", true));
+
+        y += 12;
+        var dg = chk("Diagnostic logging", diag);
+
+        commit = () =>
         {
-            f.Controls.Add(new Label { Text = t, Left = 24, Top = y + 2, Width = 180, Height = 22 });
-            var n = new NumericUpDown { Left = 210, Top = y, Width = 90, Minimum = min, Maximum = max, Value = Math.Max(min, Math.Min(max, v)) };
-            f.Controls.Add(n);
-            y += 30;
-            return n;
+            ReadConfig();
+            SetCfg("GPU", "present_mode", vsync.Checked ? "Fifo" : "Mailbox");
+            SetCfg("GPU", "hdr_allowed", hdr.Checked);
+            SetCfg("General", "show_fps_counter", fps.Checked);
+            SetCfg("GPU", "fsr_enabled", fsr.Checked);
+            SetCfg("GPU", "rcas_enabled", rcas.Checked);
+            SetCfg("General", "volume_slider", vol.Value);
+            SetCfg("General", "trophy_popup_disabled", trophy.Checked);
+            SetCfg("Input", "background_controller_input", bgInput.Checked);
+            SetCfg("Vulkan", "pipeline_cache_enabled", cache.Checked);
+            SetCfg("General", "redzone_patches", redzone.Checked);
+            WriteConfig();
+            displayMode = (string)mode.SelectedItem;
+            unlocked = unl.Checked;
+            lockRes = lockr.Checked;
+            skipFill = skip.Checked;
+            diag = dg.Checked;
+            Save();
         };
 
-        head("Profile");
-        f.Controls.Add(new Label { Text = "PS4 profile name", Left = 24, Top = y + 2, Width = 180, Height = 22 });
-        var nameBox = new TextBox { Left = 210, Top = y, Width = 210, MaxLength = 16, Text = ReadProfileName() };
-        f.Controls.Add(nameBox);
-        y += 34;
-
-        head("Video");
-        var ww = num("Window width", Cfg("GPU", "window_width", 1280), 640, 7680);
-        var wh = num("Window height", Cfg("GPU", "window_height", 720), 360, 4320);
-        f.Controls.Add(new Label { Text = "Frame pacing", Left = 24, Top = y + 2, Width = 180, Height = 22 });
-        var present = new ComboBox { Left = 210, Top = y, Width = 210, DropDownStyle = ComboBoxStyle.DropDownList };
-        string[] presentValues = { "Mailbox", "Fifo", "Immediate" };
-        present.Items.AddRange(new object[] { "Mailbox (smooth)", "Fifo (VSync)", "Immediate (no VSync)" });
-        present.SelectedIndex = Math.Max(0, Array.IndexOf(presentValues, Cfg("GPU", "present_mode", "Mailbox")));
-        f.Controls.Add(present);
-        y += 32;
-        var fsr = chk("AMD FSR upscaling", Cfg("GPU", "fsr_enabled", false));
-        var rcas = chk("Sharpening (RCAS)", Cfg("GPU", "rcas_enabled", false));
-        var hdr = chk("HDR output (if your display supports it)", Cfg("GPU", "hdr_allowed", false));
-        var fps = chk("Show FPS counter", Cfg("General", "show_fps_counter", false));
-
-        head("Audio");
-        var vol = num("Volume (0-100)", Cfg("General", "volume_slider", 100), 0, 100);
-
-        head("Controllers");
-        var bgInput = chk("Accept controller input when the window is in the background", Cfg("Input", "background_controller_input", true));
-        var motion = chk("Motion controls", Cfg("Input", "motion_controls_enabled", true));
-
-        head("Compatibility");
-        var redzone = chk("Red zone protection (try this if the game crashes loading a match)", Cfg("General", "redzone_patches", true));
-        var cache = chk("Shader pipeline cache (less stutter after the first run)", Cfg("Vulkan", "pipeline_cache_enabled", true));
-        var trophy = chk("Hide trophy popups", Cfg("General", "trophy_popup_disabled", false));
-
-        head("Troubleshooting");
-        var uploads = chk("Log texture uploads (for stutter reports)", uploadLog);
-        var skip = chk("Skip filling new render targets (less stutter)", skipFill);
-        var lockr = chk("Lock resolution in replays and intros (game v1.00 only)", lockRes);
-        var core = chk("Dedicated core for the main draw thread (experimental)", gpuCore);
-        var dthread = chk("Record draws on a second thread (experimental)", drawThread);
-
         y += 6;
-        var ok = new Button { Text = "OK", Left = 232, Top = y, Width = 96, Height = 32, DialogResult = DialogResult.OK };
-        var cancel = new Button { Text = "Cancel", Left = 336, Top = y, Width = 96, Height = 32, DialogResult = DialogResult.Cancel };
-        foreach (var b in new[] { ok, cancel })
-        {
-            b.FlatStyle = FlatStyle.Flat;
-            b.BackColor = System.Drawing.Color.FromArgb(18, 40, 80);
-            b.ForeColor = white;
-            b.FlatAppearance.BorderColor = System.Drawing.Color.FromArgb(90, 170, 255);
-            f.Controls.Add(b);
-        }
-        f.AcceptButton = ok;
-        f.CancelButton = cancel;
+        var close = new Button { Text = "Close", Left = 332, Top = y, Width = 96, Height = 32, DialogResult = DialogResult.OK };
+        close.FlatStyle = FlatStyle.Flat;
+        close.BackColor = System.Drawing.Color.FromArgb(18, 40, 80);
+        close.ForeColor = white;
+        close.FlatAppearance.BorderColor = System.Drawing.Color.FromArgb(90, 170, 255);
+        f.Controls.Add(close);
+        f.Controls.Add(new Label { Text = "Changes are saved automatically.", Left = 12, Top = y + 7, Width = 300, Height = 22, ForeColor = System.Drawing.Color.FromArgb(140, 150, 170), Font = new System.Drawing.Font("Segoe UI", 9f) });
+        f.AcceptButton = close;
+        f.CancelButton = close;
         f.ClientSize = new System.Drawing.Size(440, y + 48);
 
-        if (f.ShowDialog(this) != DialogResult.OK) return;
-        string newName = nameBox.Text.Trim();
-        if (!System.Text.RegularExpressions.Regex.IsMatch(newName, "^[A-Za-z][A-Za-z0-9_-]{2,15}$"))
+        f.FormClosing += (o, e) =>
         {
-            MessageBox.Show("The profile name must be 3 to 16 characters: letters, numbers, - or _, starting with a letter. Nothing was saved.");
-            return;
-        }
-        if (newName != ReadProfileName()) WriteProfileName(newName);
-        ReadConfig();
-        SetCfg("GPU", "window_width", (int)ww.Value);
-        SetCfg("GPU", "window_height", (int)wh.Value);
-        SetCfg("GPU", "present_mode", presentValues[present.SelectedIndex]);
-        SetCfg("GPU", "fsr_enabled", fsr.Checked);
-        SetCfg("GPU", "rcas_enabled", rcas.Checked);
-        SetCfg("GPU", "hdr_allowed", hdr.Checked);
-        SetCfg("General", "show_fps_counter", fps.Checked);
-        SetCfg("General", "volume_slider", (int)vol.Value);
-        SetCfg("Input", "background_controller_input", bgInput.Checked);
-        SetCfg("Input", "motion_controls_enabled", motion.Checked);
-        SetCfg("General", "redzone_patches", redzone.Checked);
-        SetCfg("Vulkan", "pipeline_cache_enabled", cache.Checked);
-        SetCfg("General", "trophy_popup_disabled", trophy.Checked);
-        WriteConfig();
-        uploadLog = uploads.Checked;
-        skipFill = skip.Checked;
-        lockRes = lockr.Checked;
-        gpuCore = core.Checked;
-        drawThread = dthread.Checked;
-        Save();
+            string newName = nameBox.Text.Trim();
+            if (newName == oldName) return;
+            if (!System.Text.RegularExpressions.Regex.IsMatch(newName, "^[A-Za-z][A-Za-z0-9_-]{2,15}$"))
+            {
+                if (MessageBox.Show(f, "The profile name must be 3 to 16 characters: letters, numbers, - or _, starting with a letter.\n\nClose without changing the name?", "Options", MessageBoxButtons.YesNo) != DialogResult.Yes)
+                    e.Cancel = true;
+                return;
+            }
+            WriteProfileName(newName);
+        };
+
+        loading = false;
+        f.ShowDialog(this);
     }
 
     void Play()
@@ -1526,15 +1490,16 @@ class Launcher : Form
             WorkingDirectory = gameDir,
             UseShellExecute = false
         };
-        psi.EnvironmentVariables["NHLPORT_VBLANK"] = unlocked.Checked ? "240" : "60";
-        psi.EnvironmentVariables["NHLPORT_DIAG"] = diag.Checked || uploadLog ? "1" : "0";
-        if (uploadLog) psi.EnvironmentVariables["NHLPORT_UPLOAD_PROF"] = "1";
-        if (skipFill) psi.EnvironmentVariables["NHLPORT_SKIP_TARGET_FILL"] = "1";
+        psi.EnvironmentVariables["NHLPORT_VBLANK"] = unlocked ? "240" : "60";
+        psi.EnvironmentVariables["NHLPORT_DIAG"] = diag ? "1" : "0";
+        psi.EnvironmentVariables["NHLPORT_SKIP_TARGET_FILL"] = skipFill ? "1" : "0";
         psi.EnvironmentVariables["NHLPORT_LOCK_RES"] = lockRes ? "1" : "0"; // the game turns it on when unset
-        if (gpuCore) psi.EnvironmentVariables["NHLPORT_GPU_CORE"] = "1";
-        if (drawThread) psi.EnvironmentVariables["NHLPORT_DRAW_THREAD"] = "1";
-        if (!skipPasses.Checked) psi.EnvironmentVariables["NHLPORT_SKIP_PASS"] = "0";
-        if (!profiling.Checked) psi.EnvironmentVariables["NHLPORT_RB_PROF"] = "0";
+        // Removed options: always off, whatever an old settings file or the environment says.
+        psi.EnvironmentVariables["NHLPORT_UPLOAD_PROF"] = "0";
+        psi.EnvironmentVariables["NHLPORT_GPU_CORE"] = "0";
+        psi.EnvironmentVariables["NHLPORT_DRAW_THREAD"] = "0";
+        psi.EnvironmentVariables["NHLPORT_SKIP_PASS"] = "0";
+        psi.EnvironmentVariables["NHLPORT_RB_PROF"] = "0";
         string root = Root();
         string ts = Path.Combine(root, "test_settings.txt");
         if (File.Exists(ts))
@@ -1546,7 +1511,7 @@ class Launcher : Form
                 if (kv.Length == 2) psi.EnvironmentVariables[kv[0].Trim()] = kv[1];
             }
         string winpos = Path.Combine(root, "winpos.ps1");
-        if (File.Exists(winpos) && (string)display.SelectedItem == "Windowed")
+        if (File.Exists(winpos) && displayMode == "Windowed")
             try
             {
                 Process.Start(new ProcessStartInfo("powershell",
@@ -1557,7 +1522,7 @@ class Launcher : Form
         if (File.Exists(PendingFile()) && ActivateRoster(null) == "active") File.Delete(PendingFile());
         Hide();
         ShowSplash();
-        Log("Play: display=" + display.SelectedItem + " unlocked=" + unlocked.Checked + " diag=" + diag.Checked + " uploadlog=" + uploadLog + " skipfill=" + skipFill + " lockres=" + lockRes + " gpucore=" + gpuCore + " drawthread=" + drawThread);
+        Log("Play: display=" + displayMode + " unlocked=" + unlocked + " diag=" + diag + " skipfill=" + skipFill + " lockres=" + lockRes);
         try { var game = Process.Start(psi); FocusGame(game); }
         catch (Exception ex) { CloseSplash(); Show(); Log("Play failed: " + ex.Message); MessageBox.Show("Could not start the game: " + ex.Message); }
     }
