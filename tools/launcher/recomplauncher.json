@@ -1,6 +1,7 @@
 {
   "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
   "format": 1,
+  "name": "NHL 24+",
   "repo": "reeno49/nhl24plus",
   "start": {
     "program": ["launcher.exe"]
