@@ -19,6 +19,7 @@ class Launcher : Form
     Dictionary<string, object> config = new Dictionary<string, object>();
     ProgressBar bar;
     Button play, install, browse, useExisting;
+    LinkLabel discord;
     System.Drawing.Image bg;
     const string AppTitle = "nhl24plus v0.1-beta";
     // Options (launcher_settings.txt). Keys of removed options are ignored on load and never written.
@@ -77,7 +78,14 @@ class Launcher : Form
         useExisting = new Button { Text = "Use existing game files...", Left = 234, Top = 16, Width = 214, Height = 104 };
         useExisting.Click += (s, e) => UseExistingInstall();
 
-        Controls.AddRange(new Control[] { play, install, useExisting, roster, restore, options, tools, pathLabel, browse, statusLabel, bar });
+        discord = new LinkLabel { Text = "Discord", Left = 368, Top = 181, Width = 80, Height = 20, TextAlign = System.Drawing.ContentAlignment.MiddleRight };
+        discord.LinkClicked += (s, e) =>
+        {
+            try { Process.Start("https://discord.gg/qFMUzy2NVd"); }
+            catch (Exception ex) { MessageBox.Show("Could not open the browser: " + ex.Message + "\n\nhttps://discord.gg/qFMUzy2NVd"); }
+        };
+
+        Controls.AddRange(new Control[] { play, install, useExisting, roster, restore, options, tools, discord, pathLabel, browse, statusLabel, bar });
 
         DoubleBuffered = true;
         try
@@ -110,6 +118,10 @@ class Launcher : Form
         play.BackColor = System.Drawing.Color.FromArgb(30, 110, 220);
         play.Font = new System.Drawing.Font("Segoe UI Semibold", 15f);
         pathLabel.Font = new System.Drawing.Font("Segoe UI Semibold", 9.5f);
+        discord.Font = new System.Drawing.Font("Segoe UI Semibold", 9.5f);
+        discord.LinkColor = System.Drawing.Color.FromArgb(150, 205, 255);
+        discord.ActiveLinkColor = System.Drawing.Color.White;
+        discord.VisitedLinkColor = discord.LinkColor;
         statusLabel.Font = new System.Drawing.Font("Segoe UI Semibold", 9.5f);
 
         gameDir = FindGameDir();
@@ -396,7 +408,7 @@ class Launcher : Form
     {
         bool ok = GameInstalled() || UseBundledGameFiles();
         foreach (Control c in Controls)
-            if (c != pathLabel && c != statusLabel && c != bar && c != install && c.Text != "Change..." && c.Text != "Tools...")
+            if (c != pathLabel && c != statusLabel && c != bar && c != install && c != discord && c.Text != "Change..." && c.Text != "Tools...")
                 c.Visible = c == useExisting ? !ok : ok;
         play.Enabled = ok;
         if (ok) install.SetBounds(12, 84, 214, 36);
