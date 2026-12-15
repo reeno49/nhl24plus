@@ -135,13 +135,11 @@ class Launcher : Form
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
-    [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+    [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int processId);
 
     static void BringToFront(IntPtr h)
     {
         if (IsIconic(h)) ShowWindow(h, 9);
-        keybd_event(0x12, 0, 0, UIntPtr.Zero);
-        keybd_event(0x12, 0, 2, UIntPtr.Zero);
         SetForegroundWindow(h);
     }
 
@@ -1529,20 +1527,16 @@ class Launcher : Form
                 var kv = t.Split(new[] { '=' }, 2);
                 if (kv.Length == 2) psi.EnvironmentVariables[kv[0].Trim()] = kv[1];
             }
-        string winpos = Path.Combine(root, "winpos.ps1");
-        if (File.Exists(winpos) && displayMode == "Windowed")
-            try
-            {
-                Process.Start(new ProcessStartInfo("powershell",
-                    "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"" + winpos + "\"")
-                { UseShellExecute = false, CreateNoWindow = true });
-            }
-            catch { }
         if (File.Exists(PendingFile()) && ActivateRoster(null) == "active") File.Delete(PendingFile());
         Hide();
         ShowSplash();
         Log("Play: display=" + displayMode + " unlocked=" + unlocked + " diag=" + diag + " skipfill=" + skipFill + " lockres=" + lockRes);
-        try { var game = Process.Start(psi); FocusGame(game); }
+        try
+        {
+            var game = Process.Start(psi);
+            AllowSetForegroundWindow(game.Id); // lets the game bring its own window to the front
+            FocusGame(game);
+        }
         catch (Exception ex) { CloseSplash(); Show(); Log("Play failed: " + ex.Message); MessageBox.Show("Could not start the game: " + ex.Message); }
     }
 }
