@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2024 shadPS4 Emulator Project
+﻿# SPDX-FileCopyrightText: 2024 shadPS4 Emulator Project
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
 # NHL24 PC: Windows-only build (the port targets Windows; the upstream macOS/Linux jobs, tests and
@@ -69,6 +69,3 @@ jobs:
         path: |
           ${{github.workspace}}/build/nhl24.exe
           ${{github.workspace}}/build/launcher.exe
-          ${{github.workspace}}/build/background.png
-          ${{github.workspace}}/build/btn.png
-          ${{github.workspace}}/build/ps4_pad.png

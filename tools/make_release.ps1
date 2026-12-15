@@ -18,7 +18,6 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 # binaries and launcher pictures
 Copy-Item -Force (Join-Path $Build 'nhl24.exe') $Out
 Copy-Item -Force (Join-Path $Build 'launcher.exe') $Out
-foreach ($pic in 'background.png', 'btn.png', 'ps4_pad.png') { Copy-Item -Force (Join-Path $repo "launcher\$pic") $Out }
 # Visual C++ runtime (the exe imports these; shipping them avoids the "VCRUNTIME140.dll missing" error)
 $redist = Get-ChildItem 'C:\Program Files*\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\x64\Microsoft.VC143.CRT' -Directory -ErrorAction SilentlyContinue |
     Sort-Object FullName -Descending | Select-Object -First 1
