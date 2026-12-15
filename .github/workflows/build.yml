@@ -1,10 +1,9 @@
-﻿# SPDX-FileCopyrightText: 2024 shadPS4 Emulator Project
+# SPDX-FileCopyrightText: 2024 shadPS4 Emulator Project
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
 # NHL24 PC: Windows-only build (the port targets Windows; the upstream macOS/Linux jobs, tests and
 # license/format checks were dropped). Produces nhl24.exe + launcher.exe as a workflow artifact so
-# contributors can try a change without a local toolchain. The ready-to-run package in release/ is
-# still assembled locally with tools\make_release.ps1.
+# contributors can try a change without a local toolchain.
 
 name: Build (Windows)
 
@@ -14,13 +13,11 @@ on:
       - "documents/**"
       - "docs/**"
       - "**/*.md"
-      - "release/**"
   pull_request:
     paths-ignore:
       - "documents/**"
       - "docs/**"
       - "**/*.md"
-      - "release/**"
   workflow_dispatch:
 
 concurrency:
@@ -60,7 +57,8 @@ jobs:
       run: cmake --build ${{github.workspace}}/build --config ${{env.BUILD_TYPE}} --parallel $env:NUMBER_OF_PROCESSORS
 
     - name: Build launcher.exe
-      run: powershell -NoProfile -ExecutionPolicy Bypass -File launcher\build_launcher.ps1 -Out ${{github.workspace}}\build
+      working-directory: tools/launcher
+      run: C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /target:winexe /win32icon:NHL24Launcher.ico /resource:bg.jpg,bg.jpg /out:${{github.workspace}}\build\launcher.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Core.dll /r:System.Web.Extensions.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll NHL24Launcher.cs
 
     - name: Upload artifact
       uses: actions/upload-artifact@v7
