@@ -20,6 +20,7 @@ if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Path $stage | Out-Null
 
 Copy-Item (Join-Path $here 'launcher.exe') $stage
+Copy-Item (Join-Path $here 'recomplauncher.json') $stage
 foreach ($f in 'nhl24.exe','msvcp140.dll','msvcp140_atomic_wait.dll','vcruntime140.dll','vcruntime140_1.dll') {
     Copy-Item (Join-Path $release $f) $stage
 }
@@ -33,7 +34,8 @@ Copy-Item (Join-Path $here 'ship\user') $stage -Recurse
 
 $zip = Join-Path $dist 'NHL24Plus.zip'
 if (Test-Path $zip) { Remove-Item $zip }
-Compress-Archive -Path $stage -DestinationPath $zip
+# Zip the stage's contents (no wrapper folder): launcher.exe and recomplauncher.json sit at the top.
+Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip
 $hash = (Get-FileHash $zip -Algorithm SHA256).Hash
 "$hash  NHL24Plus.zip" | Set-Content (Join-Path $dist 'NHL24Plus.zip.sha256') -Encoding ascii
 "{0}  ({1} MB)" -f $zip, [math]::Round((Get-Item $zip).Length / 1MB, 1)
