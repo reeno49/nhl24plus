@@ -1,13 +1,17 @@
 NHL 24+ (nhl24plus v0.1-beta)
 =============================
+NHL 24+ is a Windows PC version of NHL 24 (PS4), running the game through a customized
+shadPS4-based emulator, with its own launcher, roster patch and performance fixes.
+
 Play NHL 24 (PS4) on Windows PC. Early beta: expect rough edges, and please report them.
 
 No game files are included, and we can't help you find them.
 
 Install
 -------
-1. Extract this whole zip to a folder you can write to (not Program Files; a short path without
-   special characters is safest). Do not run the launcher from inside the zip.
+1. Extract this whole zip into a new, empty folder you can write to (not Program Files; a short
+   path without special characters is safest). The files sit at the top of the zip, so make the
+   folder first. Do not run the launcher from inside the zip.
 2. Start launcher.exe and click "Install game". Pick your own NHL 24 base game package
    (v1.00, CUSA37933 or CUSA37934). The game is extracted into game_files\ next to the launcher
    (about 40 GB free space needed).
