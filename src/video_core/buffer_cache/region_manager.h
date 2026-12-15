@@ -10,6 +10,7 @@
 #include "core/emulator_settings.h"
 #include "video_core/buffer_cache/region_definitions.h"
 #include "video_core/page_manager.h"
+#include "video_core/perf_counters.h" // nhlport stage 11d-0
 
 namespace VideoCore {
 
@@ -96,6 +97,11 @@ public:
         IterateWords(bounds, [&](u64 index, u64 mask) {
             update_watchers |= UpdateProtection<cpu_op, gpu_op>(write_prot, read_prot,
                                                                 watcher_bounds, index, mask);
+            if constexpr (cpu_op == StateOp::Set) {
+                if (Perf::buf_prof_on) [[unlikely]] {
+                    RpCountDirtied(index, write_prot[index]);
+                }
+            }
         });
         const auto write_op = GetPageOp<Type::CPU>(cpu_op);
         const auto read_op = GetPageOp<Type::GPU>(gpu_op);
@@ -114,6 +120,11 @@ public:
     template <Type type, StateOp cpu_op, StateOp gpu_op, bool locked = true>
     void ForEachModifiedRange(u64 offset, s64 size, auto&& func) {
         auto bounds = GetBounds(offset, size);
+        if constexpr (type == Type::CPU) {
+            if (Perf::rp_walk_active) [[unlikely]] {
+                RpCheckRewalk(bounds);
+            }
+        }
         if (!HasEffect<cpu_op, gpu_op, type>(bounds)) {
             return;
         }
@@ -132,6 +143,11 @@ public:
             const u64 word = state[index] & mask;
             update_watchers |= UpdateProtection<cpu_op, gpu_op>(write_prot, read_prot,
                                                                 watcher_bounds, index, mask);
+            if constexpr (type == Type::CPU && cpu_op == StateOp::Clear) {
+                if (Perf::rp_walk_active) [[unlikely]] {
+                    RpStamp(index, write_prot[index]);
+                }
+            }
             IteratePages(word, [&](u64 pages_offset, u64 pages_size) {
                 if (end_page == base_page + pages_offset) {
                     end_page += pages_size;
@@ -191,6 +207,62 @@ public:
     }
 
 private:
+    // nhlport stage 11d-0: re-protect sizing (stats only, NHLPORT_BUF_PROF=1). Frame stamps are
+    // gpu_frame + 1 (0 = never). Reads outside the region mutex are racy but only feed counters.
+    static u32 RpFrame() {
+        return u32(Perf::gpu_frame.load(std::memory_order_relaxed)) + 1;
+    }
+    void RpStamp(u64 index, u64 bits) {
+        if (bits == 0) {
+            return;
+        }
+        const u32 frame = RpFrame();
+        rp_word_frame[index] = frame;
+        const u64 base = index * PAGES_PER_WORD;
+        for (u64 m = bits; m != 0; m &= m - 1) {
+            rp_page_frame[base + std::countr_zero(m)] = frame;
+        }
+        Perf::ProfAdd(Perf::bufin[Perf::BiRpProtPages], std::popcount(bits));
+    }
+    void RpCheckRewalk(const Bounds& bounds) {
+        const u32 frame = RpFrame();
+        u64 extra = 0;
+        IterateWords(bounds, [&](u64 index, u64 mask) {
+            if (rp_word_frame[index] != frame) {
+                return;
+            }
+            const u64 base = index * PAGES_PER_WORD;
+            for (u64 m = mask & ~cpu[index]; m != 0; m &= m - 1) {
+                extra += rp_page_frame[base + std::countr_zero(m)] == frame;
+            }
+        });
+        Perf::rp_acc_extra += extra;
+    }
+    void RpCountDirtied(u64 index, u64 bits) {
+        if (bits == 0) {
+            return;
+        }
+        Perf::bufin[Perf::BiRpDirtied].fetch_add(std::popcount(bits), std::memory_order_relaxed);
+        const u32 frame = RpFrame();
+        const u32 wf = rp_word_frame[index];
+        if (wf != frame && wf + 1 != frame) {
+            return;
+        }
+        const u64 base = index * PAGES_PER_WORD;
+        u64 h0 = 0, h1 = 0;
+        for (u64 m = bits; m != 0; m &= m - 1) {
+            const u32 pf = rp_page_frame[base + std::countr_zero(m)];
+            h0 += pf == frame;
+            h1 += pf != 0 && pf + 1 == frame;
+        }
+        if (h0) {
+            Perf::bufin[Perf::BiRpHot0].fetch_add(h0, std::memory_order_relaxed);
+        }
+        if (h1) {
+            Perf::bufin[Perf::BiRpHot1].fetch_add(h1, std::memory_order_relaxed);
+        }
+    }
+
     template <StateOp op>
     constexpr static u64 Apply(u64 word, u64 mask) {
         if constexpr (op == StateOp::Clear) {
@@ -335,6 +407,8 @@ private:
     RegionBits cpu;
     RegionBits gpu;
     LockType mutex;
+    std::array<u32, NUM_REGION_WORDS> rp_word_frame{}; ///< nhlport 11d-0: last stamp per word
+    std::array<u32, NUM_REGION_PAGES> rp_page_frame{}; ///< nhlport 11d-0: last stamp per page
 };
 
 } // namespace VideoCore

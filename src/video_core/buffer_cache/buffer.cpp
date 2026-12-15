@@ -137,6 +137,15 @@ Buffer::Buffer(const Vulkan::Instance& instance, VAddr cpu_addr_, u64 size_bytes
     VmaAllocationInfo alloc_info{};
     buffer.Create(buffer_ci, mem_type, &alloc_info);
 
+    // nhlport: name the VMA allocation too, so the allocation dump (nhl24_vma.json) says what
+    // each buffer is.
+    if (buffer.allocation != VK_NULL_HANDLE) { // sparse buffers have no VMA allocation
+        const std::string vma_name =
+            (debug_name.empty() ? std::string{"Buffer"} : std::string{debug_name}) +
+            " memtype=" + std::to_string(static_cast<int>(mem_type_));
+        vmaSetAllocationName(instance.GetAllocator(), buffer.allocation, vma_name.c_str());
+    }
+
     const auto device = instance.GetDevice();
     if (!debug_name.empty()) {
         Vulkan::SetObjectName(device, Handle(), debug_name);

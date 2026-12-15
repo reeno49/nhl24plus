@@ -29,6 +29,13 @@ Scheduler::Scheduler(const Instance& instance)
 }
 
 Scheduler::~Scheduler() {
+    if (draw_recorder_thread.joinable()) {
+        DrainDraws();
+        draw_recorder_thread.request_stop();
+        rec_signal.fetch_add(1, std::memory_order_seq_cst);
+        rec_signal.notify_all();
+        draw_recorder_thread.join();
+    }
 #if TRACY_GPU_ENABLED
     std::free(profiler_scope);
 #endif
@@ -41,7 +48,21 @@ void Scheduler::BeginRendering(const RenderState& new_state) {
     EndRendering();
     is_rendering = true;
     render_state = new_state;
+    RecordBeginRendering(CommandBuffer(), render_state);
+}
 
+bool Scheduler::TrackBeginRendering(const RenderState& new_state, bool& end_first) {
+    end_first = false;
+    if (is_rendering && render_state == new_state) {
+        return false;
+    }
+    end_first = is_rendering;
+    is_rendering = true;
+    render_state = new_state;
+    return true;
+}
+
+void Scheduler::RecordBeginRendering(vk::CommandBuffer cmdbuf, const RenderState& render_state) {
     std::array<vk::RenderingAttachmentInfo, 8> color_attachments;
     for (u32 i = 0; i < render_state.num_color_attachments; ++i) {
         const auto& cb = render_state.color_attachments[i];
@@ -86,7 +107,7 @@ void Scheduler::BeginRendering(const RenderState& new_state) {
         .pStencilAttachment = db.has_stencil ? &stencil_attachment : nullptr,
     };
 
-    CommandBuffer().beginRendering(rendering_info);
+    cmdbuf.beginRendering(rendering_info);
 }
 
 void Scheduler::EndRendering() {
@@ -144,6 +165,10 @@ void Scheduler::Wait(u64 tick) {
 }
 
 void Scheduler::PopPendingOperations() {
+    // nhlport stage 20: runs before every draw; nothing queued = no mutex (shadPS4 #5591).
+    if (pending_ops_count.load(std::memory_order_acquire) == 0) {
+        return;
+    }
     std::unique_lock lk(pending_ops_mutex);
     if (pending_ops.empty()) {
         return;
@@ -156,6 +181,7 @@ void Scheduler::PopPendingOperations() {
     while (!pending_ops.empty() && work_semaphore.IsFree(pending_ops.front().gpu_tick)) {
         pending_ops.front().callback();
         pending_ops.pop();
+        pending_ops_count.store(pending_ops.size(), std::memory_order_release);
     }
 }
 
@@ -167,7 +193,7 @@ void Scheduler::BeginSession() {
     const vk::CommandBufferBeginInfo begin_info = {
         .flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit,
     };
-    session.primary = command_pool.Commit();
+    session.primary = primary_pool ? primary_pool->Commit() : command_pool.Commit();
     Check(session.primary.begin(begin_info));
 
     // Invalidate dynamic state so it gets applied to the new command buffer.
@@ -187,6 +213,7 @@ void Scheduler::EndSession() {
     if (sessions.empty()) {
         return;
     }
+    DrainDraws();
 
     if (on_session) {
         on_session();
@@ -203,6 +230,7 @@ void Scheduler::EndSession() {
 
 void Scheduler::SubmitExecution(SubmitInfo& info) {
     VideoCore::Perf::sched_submits.fetch_add(1, std::memory_order_relaxed);
+    DrainDraws();
     std::scoped_lock lk{submit_mutex};
     const u64 signal_value = work_semaphore.NextTick();
 
@@ -312,6 +340,171 @@ void Scheduler::PriorityPendingOpsThread(std::stop_token stoken) {
         }
 
         op.callback();
+    }
+}
+
+void Scheduler::EnableDrawThread() {
+    if (draw_thread_on) {
+        return;
+    }
+    rec_slots = std::make_unique<RecordedDraw[]>(RecorderSlots);
+    // The worker records into the primary command buffers while the GPU thread allocates and
+    // records upload buffers: a pool must not be used by two threads, so primaries get their own.
+    primary_pool = std::make_unique<CommandPool>(instance, &work_semaphore);
+    draw_thread_on = true;
+    draw_recorder_thread = std::jthread(std::bind_front(&Scheduler::DrawRecorderThread, this));
+}
+
+RecordedDraw& Scheduler::NextDraw() {
+    const u64 tail = rec_tail.load(std::memory_order_relaxed);
+    if (tail - rec_head.load(std::memory_order_acquire) >= RecorderSlots) {
+        VideoCore::Perf::dt_full.fetch_add(1, std::memory_order_relaxed);
+        WaitForRecorder(tail - RecorderSlots + 1);
+    }
+    return rec_slots[tail % RecorderSlots];
+}
+
+void Scheduler::SubmitDraw() {
+    const u64 tail = rec_tail.load(std::memory_order_relaxed);
+    rec_slots[tail % RecorderSlots].cmdbuf = sessions.back().primary;
+    rec_tail.store(tail + 1, std::memory_order_seq_cst);
+    VideoCore::Perf::dt_draws.fetch_add(1, std::memory_order_relaxed);
+    if (rec_worker_sleeping.load(std::memory_order_seq_cst)) {
+        rec_signal.fetch_add(1, std::memory_order_seq_cst);
+        rec_signal.notify_one();
+    }
+}
+
+void Scheduler::WaitForRecorder() {
+    const u64 target = rec_tail.load(std::memory_order_acquire);
+    VideoCore::Perf::dt_waits.fetch_add(1, std::memory_order_relaxed);
+    const auto start = std::chrono::steady_clock::now();
+    WaitForRecorder(target);
+    VideoCore::Perf::dt_wait_ns.fetch_add(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start)
+            .count(),
+        std::memory_order_relaxed);
+}
+
+void Scheduler::WaitForRecorder(u64 target) {
+    // Short spin first: the worker is usually a few draws behind.
+    for (u32 i = 0; i < 64; ++i) {
+        if (rec_head.load(std::memory_order_acquire) >= target) {
+            return;
+        }
+        std::this_thread::yield();
+    }
+    while (true) {
+        const u64 head = rec_head.load(std::memory_order_seq_cst);
+        if (head >= target) {
+            return;
+        }
+        rec_waiter.store(true, std::memory_order_seq_cst);
+        if (rec_head.load(std::memory_order_seq_cst) == head) {
+            rec_head.wait(head, std::memory_order_seq_cst);
+        }
+        rec_waiter.store(false, std::memory_order_relaxed);
+    }
+}
+
+void Scheduler::DrawRecorderThread(std::stop_token stoken) {
+    Common::SetCurrentThreadName("shadPS4:DrawRecorder");
+    u64 head = rec_head.load(std::memory_order_relaxed);
+    while (true) {
+        u64 tail = rec_tail.load(std::memory_order_acquire);
+        if (tail == head) {
+            if (stoken.stop_requested()) {
+                return;
+            }
+            const u32 signal = rec_signal.load(std::memory_order_seq_cst);
+            rec_worker_sleeping.store(true, std::memory_order_seq_cst);
+            tail = rec_tail.load(std::memory_order_seq_cst);
+            if (tail == head && !stoken.stop_requested()) {
+                rec_signal.wait(signal, std::memory_order_seq_cst);
+            }
+            rec_worker_sleeping.store(false, std::memory_order_relaxed);
+            continue;
+        }
+        const auto start = std::chrono::steady_clock::now();
+        while (head != tail) {
+            RecordQueuedDraw(rec_slots[head % RecorderSlots]);
+            ++head;
+            rec_head.store(head, std::memory_order_seq_cst);
+            if (rec_waiter.load(std::memory_order_seq_cst)) {
+                rec_head.notify_all();
+            }
+        }
+        VideoCore::Perf::dt_busy_ns.fetch_add(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() -
+                                                                 start)
+                .count(),
+            std::memory_order_relaxed);
+    }
+}
+
+void Scheduler::RecordQueuedDraw(RecordedDraw& d) {
+    const vk::CommandBuffer cmdbuf = d.cmdbuf;
+    if (d.end_rendering) {
+        cmdbuf.endRendering();
+    }
+    if (d.set_vertex_input) {
+        cmdbuf.setVertexInputEXT(d.vi_bindings, d.vi_attributes);
+    }
+    if (d.num_vertex_buffers != 0) {
+        if (d.vb_bind2) {
+            cmdbuf.bindVertexBuffers2(0, d.num_vertex_buffers, d.vb_buffers.data(),
+                                      d.vb_offsets.data(), d.vb_sizes.data(), d.vb_strides.data());
+        } else {
+            cmdbuf.bindVertexBuffers(0, d.num_vertex_buffers, d.vb_buffers.data(),
+                                     d.vb_offsets.data());
+        }
+    }
+    if (d.indexed) {
+        cmdbuf.bindIndexBuffer(d.index_buffer, d.index_offset, d.index_type);
+    }
+    cmdbuf.pushConstants(d.layout, d.push_stages, 0u, d.push_size, d.push_bytes.data());
+    if (d.desc == RecordedDraw::Desc::Push) {
+        cmdbuf.pushDescriptorSetKHR(vk::PipelineBindPoint::eGraphics, d.layout, 0, d.writes);
+    } else if (d.desc == RecordedDraw::Desc::Set) {
+        cmdbuf.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, d.layout, 0, d.desc_set, {});
+    }
+    d.dynamic.Commit(instance, cmdbuf);
+    if (d.begin_rendering) {
+        RecordBeginRendering(cmdbuf, d.render_state);
+    }
+    cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, d.pipeline);
+    if (d.indexed) {
+        cmdbuf.drawIndexed(d.count, d.instance_count, 0, d.vertex_offset, d.instance_offset);
+    } else {
+        cmdbuf.draw(d.count, d.instance_count, u32(d.vertex_offset), d.instance_offset);
+    }
+}
+
+void DynamicState::MarkCommitted(const Instance& instance) {
+    // Mirrors Commit(): a flag stays dirty exactly when Commit() would leave it dirty.
+    const auto keep = dirty_state;
+    std::memset(&dirty_state, 0, sizeof(dirty_state));
+    if (!depth_test_enabled) {
+        dirty_state.depth_compare_op = keep.depth_compare_op;
+    }
+    if (!depth_bounds_test_enabled) {
+        dirty_state.depth_bounds = keep.depth_bounds;
+    }
+    if (!depth_bias_enabled) {
+        dirty_state.depth_bias = keep.depth_bias;
+    }
+    if (!stencil_test_enabled) {
+        dirty_state.stencil_front_ops = keep.stencil_front_ops;
+        dirty_state.stencil_front_reference = keep.stencil_front_reference;
+        dirty_state.stencil_front_write_mask = keep.stencil_front_write_mask;
+        dirty_state.stencil_front_compare_mask = keep.stencil_front_compare_mask;
+        dirty_state.stencil_back_ops = keep.stencil_back_ops;
+        dirty_state.stencil_back_reference = keep.stencil_back_reference;
+        dirty_state.stencil_back_write_mask = keep.stencil_back_write_mask;
+        dirty_state.stencil_back_compare_mask = keep.stencil_back_compare_mask;
+    }
+    if (!instance.IsAttachmentFeedbackLoopLayoutSupported()) {
+        dirty_state.feedback_loop_enabled = keep.feedback_loop_enabled;
     }
 }
 

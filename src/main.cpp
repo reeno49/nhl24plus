@@ -30,14 +30,73 @@
 #include "imgui/big_picture/big_picture.h"
 
 #ifdef _WIN32
+#include <atomic>
 #include <windows.h>
+#include <dbghelp.h>
 #elif defined(__APPLE__)
 #include <sys/sysctl.h>
+#endif
+
+#ifdef _WIN32
+// nhlport: exit codes the launcher understands.
+constexpr int ExitAlreadyRunning = 102;
+
+static LONG WINAPI CrashFilter(EXCEPTION_POINTERS* info) {
+    static std::atomic_flag once = ATOMIC_FLAG_INIT;
+    if (once.test_and_set()) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    const auto dir = Common::FS::GetUserPath(Common::FS::PathType::LogDir);
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    const auto stamp = fmt::format("{:04}{:02}{:02}_{:02}{:02}{:02}", t.wYear, t.wMonth, t.wDay,
+                                   t.wHour, t.wMinute, t.wSecond);
+    const auto* rec = info->ExceptionRecord;
+    const auto address = reinterpret_cast<uintptr_t>(rec->ExceptionAddress);
+    HMODULE module = nullptr;
+    wchar_t module_name[MAX_PATH] = L"?";
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                               GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(rec->ExceptionAddress), &module)) {
+        GetModuleFileNameW(module, module_name, MAX_PATH);
+    }
+    const auto summary = fmt::format(
+        "NHL 24 crashed\nexception 0x{:08X} at 0x{:X} ({} + 0x{:X})\nthread {}\nversion {}\n",
+        rec->ExceptionCode, address,
+        Common::FS::PathToUTF8String(std::filesystem::path{module_name}.filename()),
+        module ? address - reinterpret_cast<uintptr_t>(module) : 0, GetCurrentThreadId(),
+        NHL24PLUS_FULL_TITLE);
+    std::ofstream{dir / fmt::format("crash_{}.txt", stamp)} << summary;
+    LOG_CRITICAL(Debug, "{}", summary);
+    Common::Log::Flush();
+
+    using MiniDumpWriteDumpFn =
+        BOOL(WINAPI*)(HANDLE, DWORD, HANDLE, MINIDUMP_TYPE, PMINIDUMP_EXCEPTION_INFORMATION,
+                      PMINIDUMP_USER_STREAM_INFORMATION, PMINIDUMP_CALLBACK_INFORMATION);
+    if (const HMODULE dbghelp = LoadLibraryW(L"dbghelp.dll")) {
+        if (const auto write_dump = reinterpret_cast<MiniDumpWriteDumpFn>(
+                GetProcAddress(dbghelp, "MiniDumpWriteDump"))) {
+            const auto dump_path = dir / fmt::format("crash_{}.dmp", stamp);
+            const HANDLE file = CreateFileW(dump_path.c_str(), GENERIC_WRITE, 0, nullptr,
+                                            CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (file != INVALID_HANDLE_VALUE) {
+                MINIDUMP_EXCEPTION_INFORMATION exception_info{GetCurrentThreadId(), info, FALSE};
+                write_dump(GetCurrentProcess(), GetCurrentProcessId(), file,
+                           static_cast<MINIDUMP_TYPE>(MiniDumpWithThreadInfo |
+                                                      MiniDumpWithUnloadedModules),
+                           &exception_info, nullptr, nullptr);
+                CloseHandle(file);
+            }
+        }
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
 #endif
 
 int main(int argc, char* argv[]) {
 #ifdef _WIN32
     SetConsoleOutputCP(CP_UTF8);
+    SetUnhandledExceptionFilter(CrashFilter);
 #endif
 
 #if defined(__APPLE__) && defined(ARCH_X86_64)
@@ -83,6 +142,7 @@ int main(int argc, char* argv[]) {
     app.add_option("guest_arg", gamePath, "Game path or ID"); // positional
     app.add_option("-g,--game", gamePath, "Game path or ID");
     app.add_option("-p,--patch", patchFile, "Patch file to apply");
+    app.set_version_flag("--version", std::string(NHL24PLUS_FULL_TITLE));
     // nhlport: package installation for the launcher (see core/file_format/pkg_extract.h).
     std::optional<std::string> extractPkg;
     std::optional<std::string> extractTo;
@@ -153,10 +213,9 @@ int main(int argc, char* argv[]) {
             }
         }
         if (default_game_path.empty()) {
-            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, NHLPORT_TITLE,
-                                     "NHL 24 game files were not found.\n\nPut the game dump into "
-                                     "the 'game' folder next to this program (game/eboot.bin) or "
-                                     "write the full path of eboot.bin into user/game_path.txt.",
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, NHL24PLUS_TITLE,
+                                     "NHL 24 is not installed yet.\n\nOpen launcher.exe and click "
+                                     "Install game to set it up from your game package.",
                                      nullptr);
             return -1;
         }
@@ -236,7 +295,7 @@ int main(int argc, char* argv[]) {
 
     if (!gamePath && !default_game_path.empty()) {
         gamePath = default_game_path;
-        LOG_INFO(Debug, "{}: launching {}", NHLPORT_TITLE, default_game_path);
+        LOG_INFO(Debug, "{}: launching {}", NHL24PLUS_FULL_TITLE, default_game_path);
     }
     if (!patchFile && !default_patch_file.empty()) {
         patchFile = default_patch_file;
@@ -316,6 +375,20 @@ int main(int argc, char* argv[]) {
             LOG_ERROR(Debug, "Game ID or file path not found: {}", *gamePath);
             return 1;
         }
+    }
+
+#ifdef _WIN32
+    static HANDLE instance_mutex = CreateMutexW(nullptr, TRUE, L"Local\\NHL24PC_Game");
+    if (instance_mutex != nullptr && GetLastError() == ERROR_ALREADY_EXISTS) {
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, NHL24PLUS_TITLE,
+                                 "NHL 24 is already running.", nullptr);
+        return ExitAlreadyRunning;
+    }
+#endif
+    {
+        std::error_code ec;
+        std::filesystem::remove(
+            Common::FS::GetUserPath(Common::FS::PathType::LogDir) / "game_ready.txt", ec);
     }
 
     auto* emulator = Common::Singleton<Core::Emulator>::Instance();

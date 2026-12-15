@@ -26,6 +26,7 @@
 #include "video_core/renderer_vulkan/vk_presenter.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
 #include "video_core/texture_cache/image.h"
+#include "video_core/upload_prof.h" // nhlport stage 16a
 
 #include <algorithm>
 #include <array>
@@ -680,7 +681,10 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
                                VAddr cpu_address) {
     auto desc = VideoCore::TextureCache::ImageDesc{attribute, cpu_address};
     const auto image_id = texture_cache.FindImage(desc);
-    texture_cache.UpdateImage(image_id);
+    {
+        const VideoCore::UploadProf::Scope prof{VideoCore::UploadProf::Role::Present};
+        texture_cache.UpdateImage(image_id);
+    }
 
     Frame* frame = GetRenderFrame();
 

@@ -911,18 +911,45 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                 // will write to the label when presentation is finished. So if
                 // there are no other submits to yield to we can sleep the thread
                 // instead and allow other tasks to run.
+                // nhlport stage 21: other work can also arrive while this thread sleeps (a compute
+                // submit, a command from a guest thread), and the flip that frees the label may
+                // depend on it. The sleep had no timeout, so that work was never run and the game
+                // froze at startup now and then. Sleep in short slices and yield when there is any.
                 const u64* wait_addr = wait_reg_mem->Address<u64*>();
-                if (vo_port->IsVoLabel(wait_addr) &&
-                    num_submits == mapped_queues[GfxQueueId].submits.size()) {
-                    vo_port->WaitVoLabel([&] { return wait_reg_mem->Test(regs.reg_array); });
-                    break;
-                }
+                const bool is_vo_label = vo_port->IsVoLabel(wait_addr);
+                const auto only_gfx_work = [&] {
+                    return num_commands == 0 &&
+                           num_submits == mapped_queues[GfxQueueId].submits.size();
+                };
                 SpinDiag diag{};
+                bool slept = false;
                 while (!wait_reg_mem->Test(regs.reg_array)) {
                     if (diag.Tick()) {
-                        LogWaitRegMemSpin("GFX", *wait_reg_mem, vo_port->IsVoLabel(wait_addr),
+                        LogWaitRegMemSpin("GFX", *wait_reg_mem, is_vo_label,
                                           num_submits, mapped_queues[GfxQueueId].submits.size(),
                                           num_mapped_queues);
+                    }
+                    if (is_vo_label && only_gfx_work()) {
+                        slept = true;
+                        if (vo_port->WaitVoLabelFor(std::chrono::microseconds{1000}, [&] {
+                                return wait_reg_mem->Test(regs.reg_array);
+                            })) {
+                            break;
+                        }
+                        if (only_gfx_work()) {
+                            continue;
+                        }
+                    }
+                    if (slept) {
+                        slept = false;
+                        static u64 rescued = 0; // GPU thread only
+                        if (++rescued <= 5 || rescued % 10000 == 0) {
+                            LOG_INFO(Render,
+                                     "nhlport: work arrived during a flip label wait (#{}, commands "
+                                     "{}, submits {}, gfx {})",
+                                     rescued, num_commands.load(), num_submits.load(),
+                                     mapped_queues[GfxQueueId].submits.size());
+                        }
                     }
                     YIELD_GFX();
                 }

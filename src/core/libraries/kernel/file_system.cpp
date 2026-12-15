@@ -259,6 +259,12 @@ s32 PS4_SYSV_ABI open(const char* raw_path, s32 flags, u16 mode) {
         }
     }
 
+    if (Diag::Enabled() && std::string_view(raw_path).rfind("/savedata", 0) == 0) {
+        bool diag_ro = false;
+        const auto diag_host = mnt->GetHostPath(raw_path, &diag_ro);
+        Diag::Eventf("fileopen", "{} flags={:#x} -> {}", raw_path, flags,
+                     diag_host.string());
+    }
     file->is_opened = true;
     return handle;
 }
@@ -362,9 +368,17 @@ s64 ReadFile(Core::FileSys::File* file, void* buf, u64 nbytes) {
     if (file_buf.capacity() < nbytes) {
         file_buf.reserve(nbytes);
     }
+    const s64 diag_pos = Diag::Enabled() ? static_cast<s64>(file->Tell()) : 0;
     s64 bytes = file->Read(file_buf.data(), nbytes);
     if (bytes < 0) {
         return bytes;
+    }
+    if (Diag::Enabled() &&
+        (file->m_guest_name.find("oster") != std::string::npos ||
+         file->m_guest_name.rfind("/savedata", 0) == 0 || bytes >= 262144)) {
+        // Roster project: record how the game reads its roster/data files (offset, size, guest buffer).
+        Diag::Eventf("fileread", "{} pos={} req={} got={} buf={:#x}", file->m_guest_name, diag_pos,
+                     nbytes, bytes, reinterpret_cast<u64>(buf));
     }
     Diag::C::file_reads.fetch_add(1, std::memory_order_relaxed);
     Diag::C::file_read_bytes.fetch_add(static_cast<u64>(bytes), std::memory_order_relaxed);

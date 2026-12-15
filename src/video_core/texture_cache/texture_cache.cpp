@@ -1,7 +1,14 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <string>
+#include <vector>
 #include <cstdlib>
+#include <cstdio>
+#include <ctime>
 #include <cstring>
 #include <array>
 #include <bit>
@@ -10,12 +17,15 @@
 #include "common/io_file.h"
 #include "common/path_util.h"
 #include <tuple>
+#include <utility>
 #include <limits>
 #include <xxhash.h>
 
 #include "common/assert.h"
 #include "common/thread.h"
 #include "video_core/perf_counters.h"
+#include "video_core/draw_census.h" // nhlport stage 12a
+#include "video_core/upload_prof.h" // nhlport stage 16a
 #include "common/debug.h"
 #include "common/div_ceil.h"
 #include "common/hash.h"
@@ -32,11 +42,47 @@
 #include <vulkan/vulkan_format_traits.hpp>
 #include "video_core/texture_cache/tile_manager.h"
 
+#include <vk_mem_alloc.h>
+
 namespace VideoCore {
 
 static constexpr u32 MAX_IMAGES = std::numeric_limits<u16>::max();
 static constexpr u32 MAX_IMAGE_VIEWS = std::numeric_limits<u16>::max();
 static constexpr u32 MAX_SAMPLERS = std::numeric_limits<u16>::max();
+
+// nhlport: extra diagnostics (texture-cache breakdown, VMA dump, image timing) only run with
+// NHLPORT_DIAG=1.
+static bool NhlDiag() {
+    static const bool enabled = [] {
+        const char* env = std::getenv("NHLPORT_DIAG");
+        return env && env[0] == '1';
+    }();
+    return enabled;
+}
+
+// nhlport: time spent creating images (vmaCreateImage + views), to see how much of the scene-change
+// hitches it explains. Bursts above 8 ms per GC tick are written to nhl24_vkfail.txt.
+static std::atomic<u64> g_img_create_ns{0};
+static std::atomic<u64> g_img_create_n{0};
+static std::atomic<u64> g_img_create_total_ns{0};
+template <typename F>
+static auto TimedInsert(F&& f) {
+    if (!NhlDiag()) {
+        return f();
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    auto id = f();
+    const u64 ns = static_cast<u64>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0)
+            .count());
+    g_img_create_ns += ns;
+    g_img_create_total_ns += ns;
+    ++g_img_create_n;
+    if (UploadProf::on) { // nhlport stage 16a
+        UploadProf::create_ns += ns;
+    }
+    return id;
+}
 
 TextureCache::TextureCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& scheduler_,
                            Vulkan::Runtime& runtime_, AmdGpu::Liverpool* liverpool_,
@@ -54,7 +100,15 @@ TextureCache::TextureCache(const Vulkan::Instance& instance_, Vulkan::Scheduler&
     critical_gc_samplers = max_samplers * 15 / 16;
 
     // Set up garbage collection parameters.
-    if (!instance.CanReportMemoryUsage()) {
+    // nhlport: NHL 24 is heavy on VRAM. The budget-based thresholds let the texture cache grow
+    // past the card's budget (5.6 GB used of 5.1 GB on a 6 GB laptop GPU), so always use the
+    // fixed, lower thresholds below (same as the old binary "patch 1").
+    // Set NHLPORT_GC_BUDGET=1 to use the upstream budget-based thresholds instead.
+    static const bool use_budget_gc = [] {
+        const char* env = std::getenv("NHLPORT_GC_BUDGET");
+        return env && env[0] == '1';
+    }();
+    if (!use_budget_gc || !instance.CanReportMemoryUsage()) {
         trigger_gc_memory = 0;
         pressure_gc_memory = DEFAULT_PRESSURE_GC_MEMORY;
         critical_gc_memory = DEFAULT_CRITICAL_GC_MEMORY;
@@ -163,8 +217,11 @@ void TextureCache::InvalidateMemory(VAddr addr, size_t size, bool from_cp) {
     const auto pages_end = PageManager::GetNextPageAddr(addr + size - 1);
 
     SmallVector<ImageId, 8> image_ids;
-    ForEachImageInRegion(pages_start, pages_end - pages_start,
-                         [&](ImageId image_id, Image&) { image_ids.push_back(image_id); });
+    {
+        std::shared_lock lk{page_table_mutex};
+        ForEachImageInRegion(pages_start, pages_end - pages_start,
+                             [&](ImageId image_id, Image&) { image_ids.push_back(image_id); });
+    }
 
     for (const auto image_id : image_ids) {
         Image& image = slot_images[image_id];
@@ -268,6 +325,26 @@ void TextureCache::InvalidateMemoryFromGPU(VAddr address, size_t max_size) {
     });
 }
 
+bool TextureCache::HasImageInRegion(VAddr cpu_addr, size_t size) {
+    if (size == 0) {
+        return false;
+    }
+    std::shared_lock lk{page_table_mutex};
+    const u64 page_end = (cpu_addr + size - 1) >> Traits::PAGE_BITS;
+    for (u64 page = cpu_addr >> Traits::PAGE_BITS; page <= page_end; ++page) {
+        const auto it = page_table.find(page);
+        if (it == nullptr) {
+            continue;
+        }
+        for (const auto& entry : it->entries) {
+            if (entry.Overlaps(cpu_addr, size)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 void TextureCache::UnmapMemory(VAddr cpu_addr, size_t size) {
     SmallVector<ImageId, 16> deleted_images;
     ForEachImageInRegion(cpu_addr, size, [&](ImageId id, Image&) { deleted_images.push_back(id); });
@@ -342,7 +419,7 @@ ImageId TextureCache::ResolveDepthOverlap(const ImageInfo& requested_info, Bindi
         auto new_info = requested_info;
         new_info.resources = std::max(requested_info.resources, cache_image.info.resources);
         new_info.UpdateSize();
-        const auto new_image_id = slot_images.Insert(instance, runtime, slot_image_views, new_info);
+        const auto new_image_id = TimedInsert([&] { return slot_images.Insert(instance, runtime, slot_image_views, new_info); });
         RegisterImage(new_image_id);
 
         // Inherit image usage
@@ -351,6 +428,7 @@ ImageId TextureCache::ResolveDepthOverlap(const ImageInfo& requested_info, Bindi
         if (new_info.num_samples == 1 &&
             (new_info.resources.layers > cache_image.info.resources.layers ||
              new_info.resources.levels > cache_image.info.resources.levels)) {
+            const UploadProf::Scope prof{UploadProf::Role::DepthRecreate, false, false, true};
             RefreshImage(new_image);
         }
         new_image.flags &= ~ImageFlagBits::Dirty;
@@ -752,13 +830,16 @@ ImageId TextureCache::ExpandImage(const ImageInfo& info, ImageId image_id) {
         slot_images[image_id].info.resources.layers == info.resources.layers) {
         ApplyRememberedMips(expanded_info);
     }
-    const auto new_image_id = slot_images.Insert(instance, runtime, slot_image_views, expanded_info);
+    const auto new_image_id = TimedInsert([&] { return slot_images.Insert(instance, runtime, slot_image_views, expanded_info); });
     RegisterImage(new_image_id);
 
     auto& src_image = slot_images[image_id];
     auto& new_image = slot_images[new_image_id];
 
-    RefreshImage(new_image);
+    {
+        const UploadProf::Scope prof{UploadProf::Role::Expand, false, false, true};
+        RefreshImage(new_image);
+    }
     runtime.CopyImage(&src_image, &new_image);
 
     if (src_image.binding.is_bound || src_image.binding.is_target) {
@@ -862,7 +943,7 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
         if (desc.type == BindingType::Texture || desc.type == BindingType::Storage) {
             ApplyRememberedMips(new_info);
         }
-        image_id = slot_images.Insert(instance, runtime, slot_image_views, new_info);
+        image_id = TimedInsert([&] { return slot_images.Insert(instance, runtime, slot_image_views, new_info); });
         RegisterImage(image_id);
     }
 
@@ -919,6 +1000,8 @@ ImageView& TextureCache::FindTexture(ImageId image_id, const ImageDesc& desc) {
             download_images.emplace(image_id);
         }
     }
+    const UploadProf::Scope prof{desc.type == BindingType::Storage ? UploadProf::Role::Storage
+                                                                   : UploadProf::Role::Texture};
     UpdateImage(image_id);
     return image.FindView(desc.view_info);
 }
@@ -931,7 +1014,8 @@ ImageView& TextureCache::FindRenderTarget(ImageId image_id, const ImageDesc& des
         download_images.emplace(image_id);
     }
     image.usage.render_target = 1u;
-    UpdateImage(image_id);
+    const UploadProf::Scope prof{UploadProf::Role::Colour};
+    UpdateImage(image_id, true);
 
     // Register meta data for this color buffer
     if (desc.info.meta_info.cmask_addr) {
@@ -949,7 +1033,8 @@ ImageView& TextureCache::FindDepthTarget(ImageId image_id, const ImageDesc& desc
     Image& image = slot_images[image_id];
     image.flags |= ImageFlagBits::GpuModified;
     image.usage.depth_target = 1u;
-    UpdateImage(image_id);
+    const UploadProf::Scope prof{UploadProf::Role::Depth};
+    UpdateImage(image_id, true);
 
     // Register meta data for this depth buffer
     if (desc.info.meta_info.htile_addr) {
@@ -975,7 +1060,7 @@ ImageView& TextureCache::FindDepthTarget(ImageId image_id, const ImageDesc& desc
             info.guest_address = desc.info.stencil_addr;
             info.guest_size = desc.info.stencil_size;
             info.size = desc.info.size;
-            stencil_id = slot_images.Insert(instance, runtime, slot_image_views, info);
+            stencil_id = TimedInsert([&] { return slot_images.Insert(instance, runtime, slot_image_views, info); });
             RegisterImage(stencil_id);
         }
         Image& stencil_image = slot_images[stencil_id];
@@ -1028,8 +1113,45 @@ void TextureCache::DumpImage(ImageId image_id) {
                 path.string(), bytes);
 }
 
-void TextureCache::RefreshImage(Image& image) {
+bool TextureCache::SkipTargetFill(Image& image) {
+    // Small targets cost next to nothing to upload and are the likeliest to carry values the game
+    // keeps between frames (exposure, histories), so they are always filled.
+    constexpr u64 MinBytes = 256_KB;
+    const auto& info = image.info;
+    // All three dirty bits are only set together on an image nothing has written to yet. Images
+    // with more layers or mips stay on the normal path: the pass only covers one of them.
+    // So do linear ones: they can be written back to game memory, zeros included.
+    if ((image.flags & ImageFlagBits::Dirty) != ImageFlagBits::Dirty || image.binding.is_bound ||
+        info.resources.levels != 1 || info.resources.layers != 1 || info.props.is_volume ||
+        info.props.is_block || !info.props.is_tiled || info.guest_size < MinBytes) {
+        return false;
+    }
+    const bool gpu_buffer = buffer_cache.IsRegionGpuModified(info.guest_address, info.guest_size);
+    if (gpu_buffer && SkipTargetFillMode() < 2) {
+        return false;
+    }
+
+    // Clear instead of leaving the contents undefined: a pass may not cover the whole target.
+    // Both helpers drop the Dirty flags, otherwise the upload would only happen later.
+    if (info.props.is_depth) {
+        runtime.ClearDepthImage(&image);
+    } else {
+        runtime.ClearImage(&image, SubresourceRange{}, vk::ClearValue{});
+    }
+    if (UploadProf::on) {
+        UploadProf::RecordSkip(VideoCore::Perf::gpu_frame.load(std::memory_order_relaxed),
+                               info.props.is_depth, gpu_buffer, info.guest_size);
+    }
+    return true;
+}
+
+void TextureCache::RefreshImage(Image& image, bool as_target) {
+    const bool first_use = std::exchange(image.first_use, false);
     if (False(image.flags & ImageFlagBits::Dirty) || image.info.num_samples > 1) {
+        return;
+    }
+    // nhlport stage 16b
+    if (as_target && first_use && SkipTargetFillMode() != 0 && SkipTargetFill(image)) {
         return;
     }
 
@@ -1103,18 +1225,70 @@ void TextureCache::RefreshImage(Image& image) {
         return;
     }
 
+    // nhlport stage 16a: describe the upload before the flags change (NHLPORT_UPLOAD_PROF=1).
+    UploadProf::Upload prof{};
+    u64 prof_t0 = 0;
+    if (UploadProf::on) {
+        prof.hint = UploadProf::hint;
+        prof.first = image.upload_count++ == 0;
+        prof.cpu_dirty = True(image.flags & ImageFlagBits::CpuDirty);
+        prof.gpu_dirty = is_gpu_dirty;
+        prof.gpu_buffer =
+            buffer_cache.IsRegionGpuModified(image.info.guest_address, image.info.guest_size);
+        prof.tiled = image.info.props.is_tiled;
+        prof.width = image.info.size.width;
+        prof.height = image.info.size.height;
+        prof.layers = num_layers;
+        prof.mips = num_mips;
+        prof.format = static_cast<u32>(image.info.pixel_format);
+        prof.format_name = vk::to_string(image.info.pixel_format);
+        prof.address = image.info.guest_address;
+        prof.bytes = image.info.guest_size;
+        if (!prof.gpu_buffer) {
+            // Read through the backing pages like the upload itself: no page faults, gaps are zero.
+            constexpr u64 NumSamples = 64, SampleSize = 256;
+            std::array<u8, NumSamples * SampleSize> samples{};
+            auto* guest_memory = Core::Memory::Instance();
+            const u64 stride = std::max<u64>(prof.bytes / NumSamples, SampleSize);
+            for (u64 i = 0; i < NumSamples && i * stride < prof.bytes; ++i) {
+                guest_memory->CopySparseMemory(prof.address + i * stride,
+                                               samples.data() + i * SampleSize,
+                                               std::min<u64>(SampleSize, prof.bytes - i * stride));
+            }
+            prof.sample_hash = XXH3_64bits(samples.data(), samples.size());
+            prof.sample_zero = std::ranges::all_of(samples, [](u8 b) { return b == 0; });
+        }
+        UploadProf::alloc_ns = UploadProf::copy_ns = 0;
+        prof_t0 = UploadProf::NowNs();
+    }
+
     scheduler.EndRendering();
 
     const auto [in_buffer, in_offset] =
         buffer_cache.ObtainBufferForImage(image.info.guest_address, image.info.guest_size);
+    const u64 prof_t1 = UploadProf::on ? UploadProf::NowNs() : 0;
     const auto [buffer, offset] = tile_manager.DetileImage(in_buffer, in_offset, image.info);
+    const u64 prof_t2 = UploadProf::on ? UploadProf::NowNs() : 0;
     for (auto& copy : image_copies) {
         copy.bufferOffset += offset;
     }
 
     Diag::C::tc_refresh.fetch_add(1, std::memory_order_relaxed);
     Diag::C::tc_refresh_bytes.fetch_add(image.info.guest_size, std::memory_order_relaxed);
+    if (VideoCore::Census::active) { // nhlport stage 12a
+        ++VideoCore::Census::d_tex_uploads;
+    }
     runtime.UploadImage(&image, buffer, image_copies);
+    if (UploadProf::on) {
+        const u64 prof_t3 = UploadProf::NowNs();
+        prof.copy_ns = UploadProf::copy_ns;
+        // Everything else before the detile: staging allocation, or the GPU-buffer lookup.
+        prof.alloc_ns = prof_t1 - prof_t0 - std::min(prof.copy_ns, prof_t1 - prof_t0);
+        prof.detile_ns = prof_t2 - prof_t1;
+        prof.upload_ns = prof_t3 - prof_t2;
+        UploadProf::Record(VideoCore::Perf::gpu_frame.load(std::memory_order_relaxed),
+                           std::move(prof));
+    }
 }
 
 vk::Sampler TextureCache::GetSampler(const AmdGpu::Sampler& sharp,
@@ -1140,6 +1314,7 @@ void TextureCache::RegisterImage(ImageId image_id) {
     ASSERT_MSG(False(image.flags & ImageFlagBits::Registered),
                "Trying to register an already registered image");
     image.flags |= ImageFlagBits::Registered;
+    ++sync_generation;     // nhlport stage 11b
     VideoCore::Perf::tc_images.fetch_add(1, std::memory_order_relaxed);
     VideoCore::Perf::tc_created.fetch_add(1, std::memory_order_relaxed);
     if (VideoCore::Perf::draw_trace.load(std::memory_order_relaxed)) {
@@ -1154,6 +1329,7 @@ void TextureCache::RegisterImage(ImageId image_id) {
     image_lru_cache.Insert(image, gc_tick);
     const auto& info = image.info;
     ASSERT_MSG((info.guest_address & 0xff) == 0, "Trying to register an unaligned image");
+    std::unique_lock pt_lk{page_table_mutex};
     ForEachPage(info.guest_address, info.guest_size, [this, image_id, info](u64 page) {
         page_table[page].entries.emplace_back(BucketEntry{
             .key = u32(info.guest_address >> 8),
@@ -1168,6 +1344,7 @@ void TextureCache::UnregisterImage(ImageId image_id) {
     ASSERT_MSG(True(image.flags & ImageFlagBits::Registered),
                "Trying to unregister an already unregistered image");
     image.flags &= ~ImageFlagBits::Registered;
+    ++sync_generation;     // nhlport stage 11b
     VideoCore::Perf::tc_images.fetch_sub(1, std::memory_order_relaxed);
     if (VideoCore::Perf::draw_trace.load(std::memory_order_relaxed)) {
         const auto& i = image.info;
@@ -1193,6 +1370,7 @@ void TextureCache::UnregisterImage(ImageId image_id) {
     }
     image_lru_cache.Free(image);
     total_used_memory -= Common::AlignUp(image.info.guest_size, 1024);
+    std::unique_lock pt_lk{page_table_mutex};
     ForEachPage(image.info.guest_address, image.info.guest_size, [this, image_id](u64 page) {
         const auto page_it = page_table.find(page);
         ASSERT_MSG(page_it, "Unregistering unregistered page={:#x}", page << Traits::PAGE_BITS);
@@ -1419,8 +1597,174 @@ void TextureCache::GarbageCollectSamplers() {
     }
 }
 
+// nhlport: every ~20 s write a breakdown of what the texture cache is holding (written to
+// nhl24_vkfail.txt): totals per kind of image, size buckets, and the 12 largest images.
+void TextureCache::LogCacheBreakdown() {
+    struct Row {
+        u64 bytes;
+        u64 real;
+        u64 usage;
+        u32 w, h, d, layers, levels, samples;
+        std::string fmt;
+        bool tiled, gpu_mod, depth, block;
+        u64 age;
+    };
+    std::vector<Row> rows;
+    struct Cat {
+        u64 bytes = 0;
+        u64 n = 0;
+    } depth_c, block_c, rt_c, tex_c, stuck_c, old_c;
+    u64 total = 0;
+    u64 backing_count = 0, multi_backing = 0;
+    u64 real_total = 0, real_depth = 0, real_block = 0, real_rt = 0, real_tex = 0;
+    u64 bucket_bytes[5] = {};
+    u64 bucket_n[5] = {};
+    const u64 now = scheduler.CurrentTick();
+    image_lru_cache.ForEachItemBelow(gc_tick + 1, [&](Image& image) {
+        const u64 sz = Common::AlignUp(image.info.guest_size, 1024);
+        const u64 age = now - image.tick_accessed_last;
+        const bool gpu_mod = True(image.flags & ImageFlagBits::GpuModified);
+        const bool tiled = image.info.IsTiled();
+        total += sz;
+        u64 real = 0;
+        for (const auto& bi : image.backing_images) {
+            real += static_cast<u64>(bi.image.size_bytes);
+            ++backing_count;
+        }
+        multi_backing += image.backing_images.size() > 1 ? real : 0;
+        real_total += real;
+        (image.info.props.is_depth ? real_depth
+         : image.info.props.is_block ? real_block
+         : gpu_mod                   ? real_rt
+                                     : real_tex) += real;
+        Cat& c = image.info.props.is_depth ? depth_c
+                 : image.info.props.is_block ? block_c
+                 : gpu_mod                   ? rt_c
+                                             : tex_c;
+        c.bytes += sz;
+        ++c.n;
+        if (image.SafeToDownload() && tiled) {
+            stuck_c.bytes += sz;
+            ++stuck_c.n;
+        }
+        if (age > 160) {
+            old_c.bytes += sz;
+            ++old_c.n;
+        }
+        const int b = sz < (1u << 20) ? 0 : sz < (4u << 20) ? 1 : sz < (16u << 20) ? 2
+                      : sz < (64u << 20) ? 3 : 4;
+        bucket_bytes[b] += sz;
+        ++bucket_n[b];
+        rows.push_back({sz, real, image.backing ? static_cast<u64>(static_cast<VkImageUsageFlags>(image.backing->image.image_ci.usage)) : 0,
+                        image.info.size.width, image.info.size.height, image.info.size.depth,
+                        image.info.resources.layers, image.info.resources.levels,
+                        image.info.num_samples, vk::to_string(image.info.pixel_format), tiled,
+                        gpu_mod, static_cast<bool>(image.info.props.is_depth),
+                        static_cast<bool>(image.info.props.is_block), age});
+        return false;
+    });
+    std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.real > b.real; });
+    FILE* f = std::fopen("nhl24_vkfail.txt", "a");
+    if (!f) {
+        return;
+    }
+    const auto mb = [](u64 v) { return static_cast<unsigned long long>(v >> 20); };
+    std::fprintf(f,
+                 "texcache t=%lld: total %llu MB in %zu imgs | depth %llu MB (%llu) | "
+                 "block-compressed %llu MB (%llu) | gpu-written color %llu MB (%llu) | other color "
+                 "%llu MB (%llu) | never-freed(tiled+gpu-mod) %llu MB (%llu) | not used for >160 "
+                 "ticks %llu MB (%llu)\n",
+                 static_cast<long long>(std::time(nullptr)), mb(total), rows.size(),
+                 mb(depth_c.bytes), static_cast<unsigned long long>(depth_c.n), mb(block_c.bytes),
+                 static_cast<unsigned long long>(block_c.n), mb(rt_c.bytes),
+                 static_cast<unsigned long long>(rt_c.n), mb(tex_c.bytes),
+                 static_cast<unsigned long long>(tex_c.n), mb(stuck_c.bytes),
+                 static_cast<unsigned long long>(stuck_c.n), mb(old_c.bytes),
+                 static_cast<unsigned long long>(old_c.n));
+    std::fprintf(f, "  size buckets: <1MB %llu MB (%llu) | 1-4MB %llu MB (%llu) | 4-16MB %llu MB "
+                    "(%llu) | 16-64MB %llu MB (%llu) | >64MB %llu MB (%llu)\n",
+                 mb(bucket_bytes[0]), static_cast<unsigned long long>(bucket_n[0]),
+                 mb(bucket_bytes[1]), static_cast<unsigned long long>(bucket_n[1]),
+                 mb(bucket_bytes[2]), static_cast<unsigned long long>(bucket_n[2]),
+                 mb(bucket_bytes[3]), static_cast<unsigned long long>(bucket_n[3]),
+                 mb(bucket_bytes[4]), static_cast<unsigned long long>(bucket_n[4]));
+    {
+        // nhlport: once, ~1 minute into the run, dump every VMA block/allocation (JSON) so the
+        // non-image memory can be identified (nhl24_vma.json).
+        static int dumps = 0;
+        static const auto start = std::chrono::steady_clock::now();
+        const auto since = std::chrono::steady_clock::now() - start;
+        if ((dumps == 0 && since > std::chrono::seconds(70)) ||
+            (dumps == 1 && since > std::chrono::seconds(300))) {
+            const char* fname = dumps == 0 ? "nhl24_vma.json" : "nhl24_vma_2.json";
+            ++dumps;
+            char* json = nullptr;
+            vmaBuildStatsString(instance.GetAllocator(), &json, VK_TRUE);
+            if (json) {
+                if (FILE* jf = std::fopen(fname, "wb")) {
+                    std::fwrite(json, 1, std::strlen(json), jf);
+                    std::fclose(jf);
+                }
+                vmaFreeStatsString(instance.GetAllocator(), json);
+            }
+        }
+    }
+    {
+        VmaTotalStatistics vma{};
+        vmaCalculateStatistics(instance.GetAllocator(), &vma);
+        std::fprintf(f, "  total time creating images so far: %.2f s\n", g_img_create_total_ns.load() / 1e9);
+        std::fprintf(f, "  driver-reported device memory in use: %llu MB | VMA total: %llu MB in blocks, "
+                        "%llu MB in %u allocations\n",
+                     mb(instance.GetDeviceMemoryUsage()),
+                     mb(vma.total.statistics.blockBytes), mb(vma.total.statistics.allocationBytes),
+                     vma.total.statistics.allocationCount);
+        for (u32 h = 0; h < VK_MAX_MEMORY_HEAPS; ++h) {
+            if (vma.memoryHeap[h].statistics.blockBytes > 0) {
+                std::fprintf(f, "    VMA heap %u: blocks %llu MB, allocations %llu MB (%u)\n", h,
+                             mb(vma.memoryHeap[h].statistics.blockBytes),
+                             mb(vma.memoryHeap[h].statistics.allocationBytes),
+                             vma.memoryHeap[h].statistics.allocationCount);
+            }
+        }
+    }
+    std::fprintf(f, "  REAL Vulkan size of images: total %llu MB | depth %llu | block-compressed %llu | "
+                    "gpu-written color %llu | other color %llu (guest-layout total %llu MB) | backing images %llu, images with >1 backing hold %llu MB\n",
+                 mb(real_total), mb(real_depth), mb(real_block), mb(real_rt), mb(real_tex), mb(total),
+                 static_cast<unsigned long long>(backing_count), mb(multi_backing));
+    for (size_t k = 0; k < rows.size() && k < 12; ++k) {
+        const Row& r = rows[k];
+        std::fprintf(f, "  #%zu real %llu MB (guest %llu MB) usage 0x%llx %ux%ux%u layers %u levels %u samples %u %s %s%s%s%s age %llu\n",
+                     k + 1, mb(r.real), mb(r.bytes), static_cast<unsigned long long>(r.usage), r.w, r.h, r.d, r.layers, r.levels, r.samples,
+                     r.fmt.c_str(), r.tiled ? "tiled " : "linear ", r.gpu_mod ? "gpu-written " : "",
+                     r.depth ? "depth " : "", r.block ? "bc " : "",
+                     static_cast<unsigned long long>(r.age));
+    }
+    std::fclose(f);
+}
+
 void TextureCache::RunGarbageCollector() {
     CollectStaleAliases();
+    {
+        const u64 ns = g_img_create_ns.exchange(0);
+        const u64 cnt = g_img_create_n.exchange(0);
+        if (NhlDiag() && ns > 8'000'000) {
+            if (FILE* f = std::fopen("nhl24_vkfail.txt", "a")) {
+                static const auto t_start = std::chrono::steady_clock::now();
+                std::fprintf(f, "img burst: t=%.2f s, %llu images created in %.1f ms\n",
+                             std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count(),
+                             static_cast<unsigned long long>(cnt), ns / 1e6);
+                std::fclose(f);
+            }
+        }
+    }
+    {
+        static auto last_log = std::chrono::steady_clock::now();
+        const auto t = std::chrono::steady_clock::now();
+        if (NhlDiag() && t - last_log > std::chrono::seconds(20)) {
+            last_log = t;
+            LogCacheBreakdown();
+        }
+    }
     GarbageCollectImages();
     GarbageCollectSamplers();
     ++gc_tick;
@@ -1462,6 +1806,9 @@ void TextureCache::LinkMeta(Image& image, MetaType type, VAddr address, s32 init
     }
     auto [it, inserted] =
         surface_metas.try_emplace(address, MetaDataInfo{.type = type, .clear_mask = initial_clear_mask});
+    if (inserted) {
+        ++sync_generation; // nhlport stage 11b: IsMeta(address) changed
+    }
     if (new_link) {
         // Counted through image.meta_links rather than info.meta_info: the latter already holds
         // the address for images created from the colour / depth buffer registers, which left
@@ -1531,6 +1878,7 @@ void TextureCache::UnlinkMeta(VAddr address) {
     }
     if (erase) {
         surface_metas.erase(it);
+        ++sync_generation; // nhlport stage 11b: IsMeta(address) changed
     }
 }
 

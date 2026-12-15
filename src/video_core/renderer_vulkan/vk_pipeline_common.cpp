@@ -46,6 +46,54 @@ void Pipeline::BindResources(DescriptorWrites& set_writes,
     cmdbuf.bindDescriptorSets(bind_point, *pipeline_layout, 0, desc_set, {});
 }
 
+void Pipeline::FillDrawBinds(DescriptorWrites& set_writes, const Shader::PushData& push_data,
+                             RecordedDraw& draw) const {
+    static_assert(sizeof(push_data) <= sizeof(draw.push_bytes));
+    static_assert(RecordedDraw::MaxBufferInfos == Shader::NUM_BUFFERS);
+    static_assert(RecordedDraw::MaxImageInfos == Shader::NUM_IMAGES);
+    draw.layout = *pipeline_layout;
+    draw.push_stages = AllGraphicsStageBits;
+    draw.push_size = sizeof(push_data);
+    std::memcpy(draw.push_bytes.data(), &push_data, sizeof(push_data));
+
+    draw.writes.clear();
+    draw.buffer_infos.clear();
+    draw.image_infos.clear();
+    if (set_writes.empty()) {
+        draw.desc = RecordedDraw::Desc::None;
+        return;
+    }
+    if (!uses_push_descriptors) {
+        // The heap is not thread-safe: allocate and write the set here, the worker only binds.
+        const auto desc_set = desc_heap.Commit(*desc_layout);
+        for (auto& set_write : set_writes) {
+            set_write.dstSet = desc_set;
+        }
+        instance.GetDevice().updateDescriptorSets(set_writes, {});
+        draw.desc = RecordedDraw::Desc::Set;
+        draw.desc_set = desc_set;
+        return;
+    }
+    // Push descriptors: copy every write and the infos it points to into the draw.
+    draw.desc = RecordedDraw::Desc::Push;
+    for (const auto& w : set_writes) {
+        ASSERT(w.pTexelBufferView == nullptr);
+        auto& copy = draw.writes.emplace_back(w);
+        if (w.pBufferInfo) {
+            const size_t at = draw.buffer_infos.size();
+            draw.buffer_infos.insert(draw.buffer_infos.end(), w.pBufferInfo,
+                                     w.pBufferInfo + w.descriptorCount);
+            copy.pBufferInfo = draw.buffer_infos.data() + at;
+        }
+        if (w.pImageInfo) {
+            const size_t at = draw.image_infos.size();
+            draw.image_infos.insert(draw.image_infos.end(), w.pImageInfo,
+                                    w.pImageInfo + w.descriptorCount);
+            copy.pImageInfo = draw.image_infos.data() + at;
+        }
+    }
+}
+
 std::string Pipeline::GetDebugString() const {
     std::string stage_desc;
     for (const auto& stage : stages) {

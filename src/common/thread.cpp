@@ -3,14 +3,20 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <ctime>
+#include <initializer_list>
 #include <string>
+#include <string_view>
 #include <thread>
+#include <utility>
+#include <vector>
 #include <fmt/format.h>
 
 #include "core/libraries/fiber/fiber.h"
 #include "core/libraries/kernel/threads/pthread.h"
 
+#include "common/diag_log.h"
 #include "common/error.h"
 #include "common/logging/log.h"
 #include "common/thread.h"
@@ -174,12 +180,151 @@ bool AccurateSleep(const std::chrono::nanoseconds duration, std::chrono::nanosec
 
 #ifdef _WIN32
 
+namespace {
+/// nhlport stage 7 (NHLPORT_GPU_PIN=1, off by default): pins the GPU command thread to the
+/// performance cores of a hybrid CPU so Windows cannot park it on an efficiency core.
+void ApplyGpuPin(HANDLE thread, std::string_view name) {
+    static const bool enabled = [] {
+        const char* v = std::getenv("NHLPORT_GPU_PIN");
+        return v && v[0] == '1';
+    }();
+    if (!enabled || name != "shadPS4:GpuCommandProcessor") {
+        return;
+    }
+    DWORD len = 0;
+    GetLogicalProcessorInformationEx(RelationProcessorCore, nullptr, &len);
+    std::vector<unsigned char> buf(len);
+    if (len == 0 || !GetLogicalProcessorInformationEx(
+                        RelationProcessorCore,
+                        reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(buf.data()), &len)) {
+        LOG_WARNING(Common, "GPU pin: processor topology unavailable");
+        return;
+    }
+    BYTE max_eff = 0;
+    BYTE min_eff = 255;
+    for (size_t off = 0; off < len;) {
+        const auto* e =
+            reinterpret_cast<const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(buf.data() + off);
+        max_eff = std::max(max_eff, e->Processor.EfficiencyClass);
+        min_eff = std::min(min_eff, e->Processor.EfficiencyClass);
+        off += e->Size;
+    }
+    if (max_eff == min_eff) {
+        LOG_INFO(Common, "GPU pin: CPU is not hybrid, nothing to do");
+        return;
+    }
+    KAFFINITY mask = 0;
+    for (size_t off = 0; off < len;) {
+        const auto* e =
+            reinterpret_cast<const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(buf.data() + off);
+        if (e->Processor.EfficiencyClass == max_eff && e->Processor.GroupMask[0].Group == 0) {
+            mask |= e->Processor.GroupMask[0].Mask;
+        }
+        off += e->Size;
+    }
+    GROUP_AFFINITY ga{};
+    ga.Mask = mask;
+    ga.Group = 0;
+    if (mask && SetThreadGroupAffinity(thread, &ga, nullptr)) {
+        LOG_INFO(Common, "GPU pin: GPU command thread pinned to performance cores, mask 0x{:x}",
+                 u64(mask));
+    } else {
+        LOG_WARNING(Common, "GPU pin failed: {}", GetLastErrorMsg());
+    }
+}
+
+/// nhlport stage 19 (NHLPORT_GPU_CORE=1, off by default): gives the GPU command thread one fast
+/// core to itself. Two threads on one core share its execution units, so a busy game job thread
+/// next to this thread slows every draw. Idea from GR2fork's smt_core_isolation (85b7ba5f).
+/// Uses CPU sets: every other thread of the process, now or later, defaults to the other cores.
+void ApplyGpuCore(HANDLE thread, std::string_view name) {
+    if (name != "shadPS4:GpuCommandProcessor") {
+        return;
+    }
+    static bool done = false; // only this thread gets here
+    if (std::exchange(done, true)) {
+        return;
+    }
+    const char* env = std::getenv("NHLPORT_GPU_CORE");
+    const auto report = [](std::string state) {
+        LOG_INFO(Common, "nhlport dedicated GPU thread core (NHLPORT_GPU_CORE): {}", state);
+        Diag::SetSessionInfo("dedicated GPU thread core (NHLPORT_GPU_CORE)", std::move(state));
+    };
+    if (!env || env[0] != '1') {
+        report("off");
+        return;
+    }
+    ULONG len = 0;
+    GetSystemCpuSetInformation(nullptr, 0, &len, GetCurrentProcess(), 0);
+    std::vector<unsigned char> buf(len);
+    if (len == 0 || !GetSystemCpuSetInformation(
+                        reinterpret_cast<PSYSTEM_CPU_SET_INFORMATION>(buf.data()), len, &len,
+                        GetCurrentProcess(), 0)) {
+        report("failed, processor list unavailable");
+        return;
+    }
+    struct Cpu {
+        ULONG id;
+        u32 core;
+        u32 speed;
+    };
+    std::vector<Cpu> cpus;
+    std::vector<u32> cores;
+    u32 best_speed = 0;
+    for (size_t off = 0; off + sizeof(SYSTEM_CPU_SET_INFORMATION) <= len;) {
+        const auto* e = reinterpret_cast<const SYSTEM_CPU_SET_INFORMATION*>(buf.data() + off);
+        if (e->Size == 0) {
+            break;
+        }
+        if (e->Type == CpuSetInformation) {
+            const u32 core = (u32(e->CpuSet.Group) << 8) | e->CpuSet.CoreIndex;
+            cpus.push_back({e->CpuSet.Id, core, e->CpuSet.EfficiencyClass});
+            best_speed = std::max<u32>(best_speed, e->CpuSet.EfficiencyClass);
+            if (std::ranges::find(cores, core) == cores.end()) {
+                cores.push_back(core);
+            }
+        }
+        off += e->Size;
+    }
+    // The second core of the fastest class: Windows handles most interrupts on the first one.
+    std::vector<u32> fast;
+    for (const auto& cpu : cpus) {
+        if (cpu.speed == best_speed && std::ranges::find(fast, cpu.core) == fast.end()) {
+            fast.push_back(cpu.core);
+        }
+    }
+    if (cores.size() < 6 || fast.size() < 2) {
+        report(fmt::format("not used, too few cores ({} cores, {} fast)", cores.size(),
+                           fast.size()));
+        return;
+    }
+    const u32 chosen = fast[1];
+    std::vector<ULONG> own;
+    std::vector<ULONG> others;
+    for (const auto& cpu : cpus) {
+        (cpu.core == chosen ? own : others).push_back(cpu.id);
+    }
+    // The thread first: if the second call fails it only has a preferred core, nothing is lost.
+    if (!SetThreadSelectedCpuSets(thread, own.data(), ULONG(own.size())) ||
+        !SetProcessDefaultCpuSets(GetCurrentProcess(), others.data(), ULONG(others.size()))) {
+        const std::string error = GetLastErrorMsg();
+        SetThreadSelectedCpuSets(thread, nullptr, 0);
+        report("failed: " + error);
+        return;
+    }
+    report(fmt::format("on, core {} ({} logical CPUs), {} logical CPUs for everything else",
+                       chosen, own.size(), others.size()));
+}
+} // Anonymous namespace
+
 // Sets the debugger-visible name of the current thread.
 void SetCurrentThreadName(const char* name) {
     if (Libraries::Kernel::g_curthread) {
         Libraries::Kernel::g_curthread->name = name;
     }
     SetThreadDescription(GetCurrentThread(), UTF8ToUTF16W(name).data());
+    ApplyGpuPin(GetCurrentThread(), name);
+    ApplyGpuCore(GetCurrentThread(), name);
 }
 
 void SetThreadName(void* thread, const char* name) {

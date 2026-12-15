@@ -69,6 +69,19 @@ if (ARCHITECTURE STREQUAL "x86_64")
     add_compile_options(-march=x86-64-v3)
 endif()
 
+# nhlport: keep the build machine's folders (and user name) out of the binary. __FILE__ in logs and
+# asserts, externals included, becomes .\src\... instead of the full path. Must stay above every
+# add_subdirectory. The last matching map wins, so the build folder comes second.
+option(NHLPORT_STRIP_PATHS "Replace absolute source paths embedded in the binary" ON)
+if (NHLPORT_STRIP_PATHS AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    set(NHLPORT_MAP_FLAG "-ffile-prefix-map")
+    if (MSVC)
+        set(NHLPORT_MAP_FLAG "-clang:-ffile-prefix-map")
+    endif()
+    add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:${NHLPORT_MAP_FLAG}=${CMAKE_SOURCE_DIR}=.>"
+                        "$<$<COMPILE_LANGUAGE:C,CXX>:${NHLPORT_MAP_FLAG}=${CMAKE_BINARY_DIR}=./build>")
+endif()
+
 cmake_host_system_information(RESULT PROC_INFO QUERY PROCESSOR_DESCRIPTION)
 
 message(STATUS "${PROC_INFO}")
@@ -816,6 +829,8 @@ set(COMMON src/common/logging/classes.cpp
            src/common/func_traits.h
            src/common/native_clock.cpp
            src/common/native_clock.h
+           src/common/pgo_dump.cpp
+           src/common/pgo_dump.h
            src/common/path_util.cpp
            src/common/path_util.h
            src/common/object_pool.h
@@ -1346,6 +1361,25 @@ add_executable(shadps4
 )
 
 create_target_directory_groups(shadps4)
+
+# nhlport stage 20: profile-guided optimization of the emulator's own code.
+#   NHLPORT_PGO=GEN        recording build: counts what runs, slow
+#   NHLPORT_PGO=<file>     optimize with a merged .profdata file
+set(NHLPORT_PGO "" CACHE STRING "empty, GEN or the path of a .profdata file")
+if (NHLPORT_PGO STREQUAL "GEN")
+    # No value profiling: it allocates from whatever thread runs, the game's included.
+    target_compile_options(shadps4 PRIVATE -clang:-fprofile-generate "SHELL:-mllvm -disable-vp=true")
+    target_compile_definitions(shadps4 PRIVATE NHLPORT_PGO_GEN)
+    execute_process(COMMAND ${CMAKE_CXX_COMPILER} /clang:-print-resource-dir
+                    OUTPUT_VARIABLE NHLPORT_CLANG_DIR OUTPUT_STRIP_TRAILING_WHITESPACE)
+    file(TO_CMAKE_PATH "${NHLPORT_CLANG_DIR}" NHLPORT_CLANG_DIR)
+    target_link_libraries(shadps4 PRIVATE "${NHLPORT_CLANG_DIR}/lib/windows/clang_rt.profile-x86_64.lib")
+    target_link_options(shadps4 PRIVATE "/libpath:${NHLPORT_CLANG_DIR}/lib/windows")
+elseif (NHLPORT_PGO)
+    target_compile_options(shadps4 PRIVATE "-clang:-fprofile-use=${NHLPORT_PGO}"
+                           -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date
+                           -Wno-backend-plugin)
+endif()
 
 # nhlport: the binary is the game's PC build, not a generic emulator.
 set_target_properties(shadps4 PROPERTIES OUTPUT_NAME nhl24)

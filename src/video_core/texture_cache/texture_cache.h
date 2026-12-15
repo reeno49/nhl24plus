@@ -4,6 +4,7 @@
 #pragma once
 
 #include <mutex>
+#include <shared_mutex>
 #include <vector>
 #include <absl/container/flat_hash_map.h>
 #include <absl/container/flat_hash_set.h>
@@ -121,14 +122,39 @@ public:
     /// Marks an image as dirty if it exists at the provided address.
     void InvalidateMemoryFromGPU(VAddr address, size_t max_size);
 
-    /// Evicts any images that overlap the unmapped range.
+    /// Evicts any images that overlap the unmapped range. GPU thread only.
     void UnmapMemory(VAddr cpu_addr, size_t size);
+
+    /// nhlport: whether any registered image overlaps the range. Safe from any thread.
+    bool HasImageInRegion(VAddr cpu_addr, size_t size);
 
     /// Schedules a copy of pending images for download back to CPU memory.
     void ProcessDownloadImages();
 
     /// Retrieves the image handle of the image with the provided attributes.
     [[nodiscard]] ImageId FindImage(ImageDesc& desc, bool exact_fmt = false);
+
+    /// nhlport stage 11b: bumped on image register/unregister and on metadata surface
+    /// insert/erase. While unchanged, IsMeta(addr) and the image keys in page_table are unchanged.
+    [[nodiscard]] u64 SyncGeneration() const noexcept {
+        return sync_generation;
+    }
+
+    /// nhlport stage 11b: whether any registered image starts in the 256-byte bucket of the
+    /// address (what ForEachImageWithAddress / FindImageFromRange look at). GPU thread only.
+    [[nodiscard]] bool HasImageKey(VAddr cpu_addr) {
+        const auto it = page_table.find(cpu_addr >> Traits::PAGE_BITS);
+        if (it == nullptr) {
+            return false;
+        }
+        const u32 key = u32(cpu_addr >> 8);
+        for (const auto& entry : it->entries) {
+            if (entry.key == key) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     /// Retrieves image whose address matches provided
     [[nodiscard]] ImageId FindImageFromRange(VAddr address, size_t size, bool ensure_valid = true);
@@ -146,7 +172,9 @@ public:
     /// nhlport: write mip 0 / layer 0 of a colour image to captures/img_<addr>_<w>x<h>_<fmt>_f<frame>.raw
     void DumpImage(ImageId image_id);
 
-    void UpdateImage(ImageId image_id) {
+    /// `as_target`: the caller is about to bind the image as a colour or depth target, so a brand
+    /// new image may skip its first upload (nhlport stage 16b, NHLPORT_SKIP_TARGET_FILL).
+    void UpdateImage(ImageId image_id, bool as_target = false) {
         Image& image = slot_images[image_id];
         TouchImage(image);
         if (image.streamed) {
@@ -161,7 +189,7 @@ public:
         } else {
             TrackImage(image_id);
         }
-        RefreshImage(image);
+        RefreshImage(image, as_target);
     }
 
     /// Resolves overlap between existing cache image and pending merged image
@@ -178,7 +206,11 @@ public:
     [[nodiscard]] ImageId ExpandImage(const ImageInfo& info, ImageId image_id);
 
     /// Reuploads image contents.
-    void RefreshImage(Image& image);
+    void RefreshImage(Image& image, bool as_target = false);
+
+    /// nhlport stage 16b: clears a brand new target instead of uploading old memory into it.
+    /// Returns false when the normal upload is needed.
+    bool SkipTargetFill(Image& image);
 
     /// Retrieves the sampler that matches the provided S# descriptor.
     [[nodiscard]] vk::Sampler GetSampler(const AmdGpu::Sampler& sampler,
@@ -186,6 +218,11 @@ public:
                                          bool is_depth);
 
     /// Retrieves the image with the specified id.
+    /// nhlport stage 15: the slot still holds an image (pass inspector checks before a dump).
+    [[nodiscard]] bool IsImageAllocated(ImageId id) const {
+        return id && slot_images.IsAllocated(id);
+    }
+
     [[nodiscard]] Image& GetImage(ImageId id) {
         auto& image = slot_images[id];
         TouchImage(image);
@@ -294,6 +331,7 @@ public:
 
     /// Runs the garbage collector.
     void RunGarbageCollector();
+    void LogCacheBreakdown(); // nhlport diagnostics
 
     template <typename Func>
     void ForEachImageInRegion(VAddr cpu_addr, size_t size, Func&& func) {
@@ -417,6 +455,8 @@ private:
     BufferCache& buffer_cache;
     PageManager& tracker;
     PageTable page_table;
+    /// nhlport: page_table is written by the GPU thread only; other threads read it under this.
+    std::shared_mutex page_table_mutex;
     Common::SlotVector<Image> slot_images;
     Common::SlotVector<ImageView> slot_image_views;
     Common::SlotVector<Sampler> slot_samplers;
@@ -435,6 +475,7 @@ private:
     u64 pressure_gc_samplers = 0;
     u64 critical_gc_samplers = 0;
     u64 gc_tick = 0;
+    u64 sync_generation = 1;      ///< nhlport stage 11b texel sync memo (GPU thread)
     Common::LRUCache<Image> image_lru_cache;
     Common::LRUCache<Sampler> sampler_lru_cache;
     const bool readback_linear_images;

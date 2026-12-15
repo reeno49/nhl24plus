@@ -355,10 +355,34 @@ PipelineCache::~PipelineCache() = default;
 
 const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectParams params) {
     draw_indirect_params = params;
+    namespace P = VideoCore::Perf;
+    P::PipeStart();
     if (!RefreshGraphicsKey()) {
+        P::pipe_active = false;
         return nullptr;
     }
+    // nhlport stage 10a: same key as the last lookup -> same pipeline (key equality is a memcmp,
+    // exactly what the map compares). On unless NHLPORT_PIPE_MEMO=0.
+    if (P::pipe_memo_on) {
+        if (last_graphics_pipeline && graphics_key == last_graphics_key) {
+            P::ProfAdd(P::pipe_memo_hit, 1);
+            P::PipeLap(P::PipeLookup);
+            if (P::pipe_active) {
+                P::ProfAdd(P::pipe_calls, 1);
+                P::pipe_active = false;
+            }
+            return last_graphics_pipeline;
+        }
+        P::ProfAdd(P::pipe_memo_miss, 1);
+    }
     const auto [it, is_new] = graphics_pipelines.try_emplace(graphics_key);
+    if (!is_new) {
+        P::PipeLap(P::PipeLookup);
+        if (P::pipe_active) {
+            P::ProfAdd(P::pipe_calls, 1);
+        }
+    }
+    P::pipe_active = false;
     if (is_new) {
         const auto pipeline_hash = std::hash<GraphicsPipelineKey>{}(graphics_key);
         LOG_INFO(Render_Vulkan, "Compiling graphics pipeline {:#x}", pipeline_hash);
@@ -390,6 +414,10 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
                 }
             }
         }
+    }
+    if (P::pipe_memo_on) {
+        last_graphics_key = graphics_key;
+        last_graphics_pipeline = it->second.get();
     }
     return it->second.get();
 }
@@ -482,6 +510,7 @@ bool PipelineCache::RefreshGraphicsKey() {
             bc.color_dst_factor == AmdGpu::BlendControl::BlendFactor::DstColor;
     }
 
+    VideoCore::Perf::PipeLap(VideoCore::Perf::PipeKey);
     // Compile and bind shader stages
     if (!RefreshGraphicsStages()) {
         return false;
@@ -527,6 +556,7 @@ bool PipelineCache::RefreshGraphicsKey() {
         }
     }
 
+    VideoCore::Perf::PipeLap(VideoCore::Perf::PipeKey2);
     return true;
 }
 
@@ -702,6 +732,7 @@ PipelineCache::Result PipelineCache::GetProgram(HwStage hw_stage, SwStage sw_sta
                                                 const Shader::ShaderParams& params,
                                                 Shader::Backend::Bindings& binding) {
     auto runtime_info = BuildRuntimeInfo(hw_stage, sw_stage);
+    VideoCore::Perf::PipeLap(VideoCore::Perf::PipeRtInfo);
     auto [it_pgm, new_program] = program_cache.try_emplace(params.hash);
     if (new_program) {
         it_pgm.value() = std::make_unique<Program>(hw_stage, sw_stage, params);
@@ -724,15 +755,80 @@ PipelineCache::Result PipelineCache::GetProgram(HwStage hw_stage, SwStage sw_sta
     info.pgm_base = params.Base(); // Needs to be actualized for inline cbuffer address fixup
     info.user_data = params.user_data;
     info.RefreshFlatBuf();
+
+    // nhlport stage 10b: input memo (NHLPORT_SPEC_MEMO=1). Same inputs -> the specialization
+    // below would be identical, so the find would return the same permutation as last time.
+    namespace P = VideoCore::Perf;
+    const auto binding_start = binding;
+    bool memo_ok = false;
+    if (P::spec_memo_on) {
+        memo_ok = !info.has_fetch_shader && sw_stage != SwStage::TessellationControl &&
+                  sw_stage != SwStage::TessellationEval &&
+                  info.flattened_ud_buf.size() <= Program::SpecMemoMaxDw;
+        if (!memo_ok) {
+            P::ProfAdd(P::spec_count[P::SpecMemoSkip], 1);
+        } else if (const auto hit = program->FindSpecMemo(runtime_info, binding, info.pgm_base,
+                                                          info.flattened_ud_buf)) {
+            P::ProfAdd(P::spec_count[P::SpecMemoHit], 1);
+            const size_t hit_idx = *hit;
+            info.AddBindings(binding);
+            if (auto& fetch = program->modules[hit_idx].spec.fetch_shader_data; !fetch.Empty()) {
+                fetch_shader = &fetch;
+            }
+            P::PipeLap(P::PipeSpec);
+            return std::make_tuple(&program->info, program->modules[hit_idx].module,
+                                   HashCombine(params.hash, hit_idx));
+        } else {
+            P::ProfAdd(P::spec_count[P::SpecMemoMiss], 1);
+        }
+    }
+
+    const u64 t_ctor = P::pipe_active ? P::ProfNow() : 0;
     auto spec = Shader::StageSpecialization(info, runtime_info, profile, binding);
+    const u64 t_find = P::pipe_active ? P::ProfNow() : 0;
 
     size_t perm_idx = program->modules.size();
     u64 perm_hash = HashCombine(params.hash, perm_idx);
 
     vk::ShaderModule module{};
 
-    const auto it = std::ranges::find(program->modules, spec, &Program::Module::spec);
-    if (it == program->modules.end()) {
+    // nhlport stage 10b: probe the last matched permutation first (NHLPORT_SPEC_FAST), then the
+    // full scan (same order and comparison as the old std::ranges::find).
+    const size_t n_perm = program->modules.size();
+    size_t found = n_perm;
+    bool probe_hit = false;
+    if (P::spec_fast_mode != 0 && program->last_hit_perm < n_perm &&
+        program->modules[program->last_hit_perm].spec == spec) {
+        probe_hit = true;
+        P::ProfAdd(P::spec_count[P::SpecFastHit], 1);
+        if (P::spec_fast_mode == 1) {
+            found = program->last_hit_perm;
+        }
+    }
+    if (found == n_perm) {
+        u64 cmp = 0;
+        for (size_t i = 0; i < n_perm; ++i) {
+            ++cmp;
+            if (program->modules[i].spec == spec) {
+                found = i;
+                break;
+            }
+        }
+        P::ProfAdd(P::spec_count[P::SpecFinds], 1);
+        P::ProfAdd(P::spec_count[P::SpecFindCmp], cmp);
+        P::ProfAdd(P::spec_count[P::SpecPerms], n_perm);
+        if (probe_hit && found != program->last_hit_perm) {
+            P::ProfAdd(P::spec_count[P::SpecFastDiff], 1);
+        }
+    }
+    if (P::pipe_active) {
+        const u64 t_end = P::ProfNow();
+        P::ProfAdd(P::spec_count[P::SpecCtorNs], t_find - t_ctor);
+        P::ProfAdd(P::spec_count[P::SpecFindNs], t_end - t_find);
+    }
+
+    if (found == n_perm) {
+        P::ProfAdd(P::spec_count[P::SpecNewPerm], 1);
         auto new_info = Shader::Info(hw_stage, sw_stage, params);
         module = CompileModule(new_info, runtime_info, params.code, perm_idx, binding);
 
@@ -740,13 +836,19 @@ PipelineCache::Result PipelineCache::GetProgram(HwStage hw_stage, SwStage sw_sta
         program->AddPermut(module, std::move(spec));
     } else {
         info.AddBindings(binding);
-        module = it->module;
-        perm_idx = std::distance(program->modules.begin(), it);
+        module = program->modules[found].module;
+        perm_idx = found;
         perm_hash = HashCombine(params.hash, perm_idx);
+    }
+    program->last_hit_perm = static_cast<u32>(perm_idx);
+    if (memo_ok) {
+        program->RecordSpecMemo(runtime_info, binding_start, info.pgm_base, info.flattened_ud_buf,
+                                static_cast<u32>(perm_idx));
     }
     if (auto& fetch = program->modules[perm_idx].spec.fetch_shader_data; !fetch.Empty()) {
         fetch_shader = &fetch;
     }
+    VideoCore::Perf::PipeLap(VideoCore::Perf::PipeSpec);
     return std::make_tuple(&program->info, module, perm_hash);
 }
 
@@ -769,6 +871,7 @@ std::optional<vk::ShaderModule> PipelineCache::ReplaceShader(vk::ShaderModule mo
             if (std::holds_alternative<GraphicsPipelineKey>(key)) {
                 auto& graphics_key = std::get<GraphicsPipelineKey>(key);
                 graphics_pipelines.erase(graphics_key);
+                last_graphics_pipeline = nullptr; // nhlport stage 10a memo
             } else if (std::holds_alternative<ComputePipelineKey>(key)) {
                 auto& compute_key = std::get<ComputePipelineKey>(key);
                 compute_pipelines.erase(compute_key);

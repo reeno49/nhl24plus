@@ -66,6 +66,8 @@ public:
                       const VideoCore::SubresourceRange& dst_range);
     void ClearImage(VideoCore::Image* dst, const VideoCore::SubresourceRange& range,
                     const vk::ClearValue& clear_value);
+    /// nhlport stage 16b: zeroes the whole image, depth and (if present) stencil.
+    void ClearDepthImage(VideoCore::Image* dst);
 
     void SetBackingSamples(VideoCore::Image* image, u32 num_samples, bool copy_backing = true);
 

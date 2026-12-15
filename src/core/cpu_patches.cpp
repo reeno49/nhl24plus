@@ -1175,6 +1175,8 @@ struct DecodedFunction {
     bool uses_red_zone{};
     bool has_indirect_branch{};
     bool requires_conservative_red_zone_tracking{};
+    /// nhlport: decoded again because a guessed jump table made instructions overlap.
+    bool misread_jump_table{};
 };
 
 struct InstructionRewrite {
@@ -1338,9 +1340,15 @@ bool WritesRegister(const DecodedCodeInstruction& decoded, ZydisRegister reg) {
                                });
 }
 
+bool WritesFlags(const DecodedCodeInstruction& decoded) {
+    const auto* flags = decoded.instruction.cpu_flags;
+    return flags != nullptr &&
+           (flags->modified | flags->set_0 | flags->set_1 | flags->undefined) != 0;
+}
+
 std::optional<std::vector<uintptr_t>> ResolveJumpTable(
     const DecodedFunction& function, uintptr_t branch_address, uintptr_t function_start,
-    uintptr_t function_end, uintptr_t segment_start, uintptr_t segment_end) {
+    uintptr_t function_end, uintptr_t segment_start, uintptr_t segment_end, bool allow_unbounded) {
     const auto branch = function.instructions.find(branch_address);
     if (branch == function.instructions.end() ||
         branch->second.instruction.mnemonic != ZYDIS_MNEMONIC_JMP ||
@@ -1430,8 +1438,22 @@ std::optional<std::vector<uintptr_t>> ResolveJumpTable(
             decoded.operands[0].type == ZYDIS_OPERAND_TYPE_REGISTER &&
             IsSameRegister(decoded.operands[0].reg.value, index_reg) &&
             decoded.operands[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
-            const uintptr_t next_address = decoded.address + decoded.instruction.length;
-            const auto bounds_branch = function.instructions.find(next_address);
+            // nhlport: the compiler may schedule instructions that leave the flags alone (mov, lea)
+            // between the compare and its branch.
+            constexpr size_t MaxBoundsBranchDistance = 8;
+            uintptr_t next_address = decoded.address + decoded.instruction.length;
+            auto bounds_branch = function.instructions.find(next_address);
+            for (size_t distance = 0; distance < MaxBoundsBranchDistance &&
+                                      bounds_branch != function.instructions.end() &&
+                                      next_address < load->first &&
+                                      !IsControlFlowTerminator(bounds_branch->second.instruction) &&
+                                      bounds_branch->second.instruction.meta.category !=
+                                          ZYDIS_CATEGORY_COND_BR &&
+                                      !WritesFlags(bounds_branch->second);
+                 ++distance) {
+                next_address += bounds_branch->second.instruction.length;
+                bounds_branch = function.instructions.find(next_address);
+            }
             const s64 bound = decoded.operands[1].imm.is_signed
                                   ? decoded.operands[1].imm.value.s
                                   : static_cast<s64>(decoded.operands[1].imm.value.u);
@@ -1586,6 +1608,10 @@ std::optional<std::vector<uintptr_t>> ResolveJumpTable(
         return resolved_targets;
     }
 
+    if (!allow_unbounded) {
+        return std::nullopt;
+    }
+
     // The table register can be a copy or a reload, so any table this function takes the address
     // of may be the one. Too many jump targets only keep more instructions in place.
     if (table_candidates.empty()) {
@@ -1696,8 +1722,21 @@ bool IsIndirectTailCall(const DecodedFunction& function, uintptr_t function_star
     return depth != stack_depths.end() && depth->second == 0;
 }
 
-DecodedFunction DecodeFunction(uintptr_t function_start, uintptr_t function_end,
-                               uintptr_t segment_start, uintptr_t segment_end) {
+/// Tells whether two decoded instructions share bytes: one of them does not exist.
+bool HasOverlappingInstructions(const DecodedFunction& function) {
+    uintptr_t previous_end = 0;
+    for (const auto& [address, decoded] : function.instructions) {
+        if (address < previous_end) {
+            return true;
+        }
+        previous_end = std::max(previous_end, address + decoded.instruction.length);
+    }
+    return false;
+}
+
+DecodedFunction DecodeFunctionBlocks(uintptr_t function_start, uintptr_t function_end,
+                                     uintptr_t segment_start, uintptr_t segment_end,
+                                     bool allow_unbounded_tables) {
     DecodedFunction function;
     std::vector<uintptr_t> blocks{function_start};
     std::unordered_set<uintptr_t> visited;
@@ -1751,7 +1790,7 @@ DecodedFunction DecodeFunction(uintptr_t function_start, uintptr_t function_end,
         // is decoded, so every jump is resolved again until no new block turns up.
         for (const uintptr_t branch_address : indirect_branches) {
             auto targets = ResolveJumpTable(function, branch_address, function_start, function_end,
-                                            segment_start, segment_end);
+                                            segment_start, segment_end, allow_unbounded_tables);
             if (!targets) {
                 continue;
             }
@@ -1776,6 +1815,24 @@ DecodedFunction DecodeFunction(uintptr_t function_start, uintptr_t function_end,
     }
     function.has_indirect_branch =
         indirect_branches.size() != function.indirect_branch_targets.size();
+    return function;
+}
+
+DecodedFunction DecodeFunction(uintptr_t function_start, uintptr_t function_end,
+                               uintptr_t segment_start, uintptr_t segment_end) {
+    auto function =
+        DecodeFunctionBlocks(function_start, function_end, segment_start, segment_end, true);
+    if (!HasOverlappingInstructions(function)) {
+        return function;
+    }
+    // nhlport: a jump table without a recognizable size was read past its end. The entries that
+    // follow belong to another table, so they lead into the middle of real instructions, and a
+    // patch placed there destroys game code (NHL 24 crash at eboot+0x6ddf03d). Keep only the
+    // tables with a known size; the other jumps count as unresolved, which the passes below
+    // already treat conservatively.
+    function =
+        DecodeFunctionBlocks(function_start, function_end, segment_start, segment_end, false);
+    function.misread_jump_table = true;
     return function;
 }
 
@@ -2024,6 +2081,7 @@ static RedZonePatchResult PatchSegmentStatically(u64 segment_addr, u64 segment_s
             AnalyzeRedZoneLiveness(function);
         }
         result.instruction_count += function.instructions.size();
+        result.misread_jump_table_function_count += function.misread_jump_table;
         if (covered_ranges != nullptr) {
             // Functions and their instructions are visited in address order.
             for (const auto& [address, decoded] : function.instructions) {

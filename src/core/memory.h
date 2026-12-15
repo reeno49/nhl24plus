@@ -7,6 +7,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <vector>
 #include "common/enum.h"
 #include "common/shared_first_mutex.h"
 #include "common/singleton.h"
@@ -303,6 +304,15 @@ public:
     s32 GetMemoryPoolStats(::Libraries::Kernel::OrbisKernelMemoryPoolBlockStats* stats);
 
     void InvalidateMemory(VAddr addr, u64 size) const;
+
+    // nhlport: snapshot of the mapped guest regions for the diagnostic memory scanner.
+    struct NhlRegion {
+        VAddr base;
+        u64 size;
+        u32 type;
+        std::string name;
+    };
+    std::vector<NhlRegion> NhlMappedRegions();
 
 private:
     VMAHandle FindVMA(VAddr target) {

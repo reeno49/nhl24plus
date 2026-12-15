@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <thread>
@@ -575,6 +576,14 @@ void VideoOutDriver::Flip(const Request& req) {
     // Present the frame.
     presenter->Present(req.frame);
 
+    static bool first_frame_signaled = false;
+    if (!first_frame_signaled) {
+        first_frame_signaled = true;
+        LOG_INFO(Lib_VideoOut, "nhlport: first game frame presented");
+        std::ofstream{Common::FS::GetUserPath(Common::FS::PathType::LogDir) / "game_ready.txt"}
+            << "ready\n";
+    }
+
     // Update flip status.
     auto* port = req.port;
     {
@@ -678,8 +687,16 @@ void VideoOutDriver::SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_
 }
 
 void VideoOutDriver::PresentThread(std::stop_token token) {
-    const std::chrono::nanoseconds vblank_period(1000000000 /
-                                                 EmulatorSettings.GetVblankFrequency());
+    // nhlport stage 7: NHLPORT_VBLANK=<30..9999> overrides the vblank frequency for A/B tests.
+    u32 vblank_hz = EmulatorSettings.GetVblankFrequency();
+    if (const char* v = std::getenv("NHLPORT_VBLANK"); v && *v) {
+        const long hz = std::strtol(v, nullptr, 10);
+        if (hz >= 30 && hz <= 9999) {
+            vblank_hz = u32(hz);
+        }
+    }
+    Diag::SetSessionInfo("vblank frequency (NHLPORT_VBLANK)", std::to_string(vblank_hz));
+    const std::chrono::nanoseconds vblank_period(1000000000 / vblank_hz);
 
     Common::SetCurrentThreadName("shadPS4:PresentThread");
     Common::SetCurrentThreadRealtime(vblank_period);

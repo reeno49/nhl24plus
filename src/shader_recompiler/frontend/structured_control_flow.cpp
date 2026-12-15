@@ -628,6 +628,11 @@ private:
                 // Labels can be ignored
                 break;
             case StatementType::Code: {
+                // nhlport: adjacent Code statements (created by the SETPC fall-through) were
+                // never linked in the IR, which left GetVirtualRegister without predecessors.
+                if (IR::Block* const prev = current_block; prev && prev != stmt.block->ir_block) {
+                    prev->AddBranch(stmt.block->ir_block);
+                }
                 current_block = stmt.block->ir_block;
                 insert_point = current_block->end();
                 for (auto& node : syntax_list) {

@@ -1664,4 +1664,16 @@ MemoryManager::PhysHandle MemoryManager::Split(PhysMap& map, PhysHandle phys_han
     return map.emplace_hint(std::next(phys_handle), new_area.base, new_area);
 }
 
+// nhlport: snapshot of mapped guest regions (diagnostic memory scanner, see diag_log.cpp).
+std::vector<MemoryManager::NhlRegion> MemoryManager::NhlMappedRegions() {
+    std::shared_lock lk{mutex};
+    std::vector<NhlRegion> out;
+    for (const auto& [base, vma] : vma_map) {
+        if (vma.IsMapped()) {
+            out.push_back({vma.base, vma.size, static_cast<u32>(vma.type), vma.name});
+        }
+    }
+    return out;
+}
+
 } // namespace Core

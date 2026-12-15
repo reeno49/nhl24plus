@@ -573,11 +573,14 @@ void CFG::EmitLabels() {
                 if (auto t = ResolveSetPcTarget(inst_list, i, index_to_pc)) {
                     target = *t;
                 } else {
-                    ASSERT_MSG(
-                        false,
-                        "S_SETPC_B64 without a resolvable offset at PC {:#x} (Index {}): Involved "
-                        "instructions not recognized or invalid pattern",
-                        pc, i);
+                    // nhlport: NHL 24 uses a jump-table SETPC (s_load from a PC-relative table)
+                    // that cannot be resolved statically. Upstream asserts; fall back to the
+                    // next instruction so the shader still compiles (Edit Player screen).
+                    LOG_WARNING(Render_Recompiler,
+                                "nhlport: unresolvable S_SETPC_B64 at PC {:#x} (Index {}), "
+                                "falling through",
+                                pc, i);
+                    target = pc + inst.length;
                 }
             }
             AddLabel(target);
@@ -779,11 +782,8 @@ void CFG::LinkBlocks() {
         u32 target_pc = 0;
         if (end_inst.opcode == Opcode::S_SETPC_B64) {
             auto tgt = ResolveSetPcTarget(inst_list, block.end_index, index_to_pc);
-            ASSERT_MSG(tgt,
-                       "S_SETPC_B64 without a resolvable offset at PC {:#x} (Index {}): Involved "
-                       "instructions not recognized or invalid pattern",
-                       branch_pc, block.end_index);
-            target_pc = *tgt;
+            // nhlport: same fall-through as in EmitLabels for unresolvable jump tables.
+            target_pc = tgt ? *tgt : block.end;
         } else {
             target_pc = end_inst.BranchTarget(branch_pc);
         }

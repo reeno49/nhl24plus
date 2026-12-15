@@ -3,6 +3,10 @@
 
 #pragma once
 
+#include <array>
+#include <cstring>
+#include <memory>
+#include <optional>
 #include <variant>
 #include <tsl/robin_map.h>
 #include "shader_recompiler/profile.h"
@@ -52,6 +56,61 @@ struct Program {
 
     Shader::Info info;
     ModuleList modules{};
+
+    // nhlport stage 10b: last matched permutation (NHLPORT_SPEC_FAST) and a small input memo
+    // (NHLPORT_SPEC_MEMO, allocated on first use). Entries hold permutation indices, which stay
+    // valid: permutations are only appended at runtime (ReplaceShader swaps modules in place).
+    static constexpr u32 SpecMemoMaxDw = 64;
+    static constexpr u32 SpecMemoWays = 4;
+    struct SpecMemoEntry {
+        Shader::RuntimeInfo runtime_info{};
+        Shader::Backend::Bindings start{};
+        VAddr pgm_base{};
+        u32 perm_idx{};
+        u32 size_dw{};
+        std::array<u32, SpecMemoMaxDw> ud{};
+    };
+    struct SpecMemo {
+        std::array<SpecMemoEntry, SpecMemoWays> e{};
+        u32 count = 0;
+        u32 next = 0; ///< round-robin replacement slot
+    };
+    std::unique_ptr<SpecMemo> spec_memo;
+    u32 last_hit_perm = 0;
+
+    /// Returns the stored permutation index when every input matches an entry.
+    std::optional<u32> FindSpecMemo(const Shader::RuntimeInfo& rt, Shader::Backend::Bindings start,
+                                    VAddr base, const std::vector<u32>& ud) const {
+        if (!spec_memo) {
+            return std::nullopt;
+        }
+        const u32 n = static_cast<u32>(ud.size());
+        for (u32 i = 0; i < spec_memo->count; ++i) {
+            const auto& m = spec_memo->e[i];
+            if (m.size_dw == n && m.start == start && m.pgm_base == base &&
+                std::memcmp(m.ud.data(), ud.data(), n * sizeof(u32)) == 0 &&
+                m.runtime_info == rt && m.perm_idx < modules.size()) {
+                return m.perm_idx;
+            }
+        }
+        return std::nullopt;
+    }
+    void RecordSpecMemo(const Shader::RuntimeInfo& rt, Shader::Backend::Bindings start,
+                        VAddr base, const std::vector<u32>& ud, u32 perm_idx) {
+        if (!spec_memo) {
+            spec_memo = std::make_unique<SpecMemo>();
+        }
+        auto& memo = *spec_memo;
+        const u32 slot = memo.count < SpecMemoWays ? memo.count++ : memo.next;
+        memo.next = (slot + 1) % SpecMemoWays;
+        auto& m = memo.e[slot];
+        m.runtime_info = rt;
+        m.start = start;
+        m.pgm_base = base;
+        m.perm_idx = perm_idx;
+        m.size_dw = static_cast<u32>(ud.size());
+        std::memcpy(m.ud.data(), ud.data(), ud.size() * sizeof(u32));
+    }
 
     Program() = default;
     Program(Shader::HwStage stage, Shader::SwStage l_stage, Shader::ShaderParams params)
@@ -140,6 +199,10 @@ private:
     std::array<vk::ShaderModule, MaxShaderStages> modules{};
     Shader::Gcn::FetchShaderData* fetch_shader{};
     GraphicsPipelineKey graphics_key{};
+    // nhlport stage 10a (NHLPORT_PIPE_MEMO=1): the last key looked up and its pipeline, so an
+    // unchanged key skips the hash + map lookup. Cleared when pipelines are erased.
+    GraphicsPipelineKey last_graphics_key{};
+    const GraphicsPipeline* last_graphics_pipeline{};
     ComputePipelineKey compute_key{};
     u32 num_new_pipelines{}; // new pipelines added to the cache since the game start
 

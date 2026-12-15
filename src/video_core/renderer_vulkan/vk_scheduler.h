@@ -3,10 +3,13 @@
 
 #pragma once
 
+#include <atomic>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
+#include <memory>
 #include <queue>
+#include <boost/container/static_vector.hpp>
 
 #include "common/interval_set.h"
 #include "common/unique_function.h"
@@ -166,6 +169,10 @@ struct DynamicState {
 
     /// Commits the dynamic state to the provided command buffer.
     void Commit(const Instance& instance, const vk::CommandBuffer& cmdbuf);
+
+    /// nhlport draw thread: clears the dirty flags exactly as Commit() would, without recording.
+    /// Used on the GPU thread after a copy of this state was handed to the draw recorder.
+    void MarkCommitted(const Instance& instance);
 
     /// Invalidates all dynamic state to be flushed into the next command buffer.
     void Invalidate() {
@@ -347,6 +354,56 @@ struct DynamicState {
     }
 };
 
+/// nhlport draw thread (NHLPORT_DRAW_THREAD=1): everything the recorder needs to record one direct
+/// graphics draw. Every value is copied; the descriptor write pointers point into this same slot.
+struct RecordedDraw {
+    static constexpr u32 MaxVertexBuffers = 32;
+    static constexpr u32 MaxBufferInfos = 56; // Shader::NUM_BUFFERS
+    static constexpr u32 MaxImageInfos = 64;  // Shader::NUM_IMAGES
+    template <typename T, u32 N>
+    using Vec = boost::container::static_vector<T, N>;
+    enum class Desc : u8 { None, Push, Set };
+
+    vk::CommandBuffer cmdbuf;
+    bool end_rendering;
+    bool begin_rendering;
+    RenderState render_state;
+
+    bool set_vertex_input;
+    Vec<vk::VertexInputBindingDescription2EXT, MaxVertexBuffers> vi_bindings;
+    Vec<vk::VertexInputAttributeDescription2EXT, MaxVertexBuffers> vi_attributes;
+    bool vb_bind2; // bindVertexBuffers2 (no dynamic vertex input)
+    u32 num_vertex_buffers;
+    std::array<vk::Buffer, MaxVertexBuffers> vb_buffers;
+    std::array<vk::DeviceSize, MaxVertexBuffers> vb_offsets;
+    std::array<vk::DeviceSize, MaxVertexBuffers> vb_sizes;
+    std::array<vk::DeviceSize, MaxVertexBuffers> vb_strides;
+
+    bool indexed;
+    vk::Buffer index_buffer;
+    vk::DeviceSize index_offset;
+    vk::IndexType index_type;
+
+    vk::Pipeline pipeline;
+    vk::PipelineLayout layout;
+    vk::ShaderStageFlags push_stages;
+    u32 push_size;
+    std::array<u8, 128> push_bytes;
+
+    Desc desc;
+    vk::DescriptorSet desc_set;
+    Vec<vk::WriteDescriptorSet, MaxBufferInfos + MaxImageInfos> writes;
+    Vec<vk::DescriptorBufferInfo, MaxBufferInfos> buffer_infos;
+    Vec<vk::DescriptorImageInfo, MaxImageInfos> image_infos;
+
+    DynamicState dynamic;
+
+    u32 count;
+    u32 instance_count;
+    s32 vertex_offset;
+    u32 instance_offset;
+};
+
 using SessionFunc = Common::UniqueFunction<void>;
 using SubmitFunc = Common::UniqueFunction<void, SubmitInfo&>;
 
@@ -405,9 +462,34 @@ public:
     }
 
     /// Returns the current command buffer.
-    vk::CommandBuffer CommandBuffer() const {
+    /// nhlport draw thread: anything recorded directly first waits for every queued draw.
+    vk::CommandBuffer CommandBuffer() {
+        if (draw_thread_on) {
+            DrainDraws();
+        }
         return sessions.back().primary;
     }
+
+    /// nhlport draw thread: starts the recorder thread (call once, before the first draw).
+    void EnableDrawThread();
+    [[nodiscard]] bool DrawThreadOn() const noexcept {
+        return draw_thread_on;
+    }
+    /// Returns the next free slot to fill (waits while the queue is full). GPU thread only.
+    RecordedDraw& NextDraw();
+    /// Hands the slot from NextDraw to the recorder.
+    void SubmitDraw();
+    /// Waits until the recorder has recorded every queued draw.
+    void DrainDraws() {
+        if (rec_tail.load(std::memory_order_acquire) != rec_head.load(std::memory_order_acquire)) {
+            WaitForRecorder();
+        }
+    }
+    /// Tracks a rendering scope as if BeginRendering had been called, without recording.
+    /// Returns true when the scope must begin; end_first says the old one must end first.
+    bool TrackBeginRendering(const RenderState& new_state, bool& end_first);
+    /// Records vkCmdBeginRendering for the state.
+    static void RecordBeginRendering(vk::CommandBuffer cmdbuf, const RenderState& state);
 
     /// Returns the current command buffer tick.
     [[nodiscard]] u64 CurrentTick() const noexcept {
@@ -433,6 +515,7 @@ public:
     void DeferOperation(Common::UniqueFunction<void>&& func) {
         std::unique_lock lk(pending_ops_mutex);
         pending_ops.emplace(std::move(func), CurrentTick());
+        pending_ops_count.store(pending_ops.size(), std::memory_order_release);
     }
 
     /// Defers an operation until the gpu has reached the current cpu tick.
@@ -460,6 +543,11 @@ private:
 
     void PriorityPendingOpsThread(std::stop_token stoken);
 
+    void DrawRecorderThread(std::stop_token stoken);
+    void RecordQueuedDraw(RecordedDraw& draw);
+    void WaitForRecorder();
+    void WaitForRecorder(u64 target);
+
 private:
     const Instance& instance;
     Semaphore work_semaphore;
@@ -479,6 +567,7 @@ private:
         u64 gpu_tick;
     };
     std::queue<PendingOp> pending_ops;
+    std::atomic<size_t> pending_ops_count{0}; // pending_ops.size(), read without the mutex
     std::recursive_mutex pending_ops_mutex;
     std::queue<PendingOp> priority_pending_ops;
     std::mutex priority_pending_ops_mutex;
@@ -487,6 +576,19 @@ private:
     RenderState render_state;
     bool is_rendering = false;
     tracy::VkCtxScope* profiler_scope{};
+
+    // nhlport draw thread. Ring of reusable slots; tail = published by the GPU thread,
+    // head = recorded by the worker. Both only grow.
+    static constexpr u64 RecorderSlots = 64;
+    bool draw_thread_on = false;
+    std::unique_ptr<CommandPool> primary_pool; // own pool: the worker records primaries
+    std::unique_ptr<RecordedDraw[]> rec_slots;
+    std::atomic<u64> rec_tail{0};
+    std::atomic<u64> rec_head{0};
+    std::atomic<bool> rec_worker_sleeping{false};
+    std::atomic<u32> rec_signal{0}; // bumped to wake the sleeping worker
+    std::atomic<bool> rec_waiter{false};
+    std::jthread draw_recorder_thread;
 };
 
 } // namespace Vulkan

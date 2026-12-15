@@ -2,12 +2,16 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <array>
 #include <codecvt>
+#include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <sstream>
 #include <string>
 #include <nlohmann/json.hpp>
 #include <pugixml.hpp>
+#include "common/diag_log.h"
 #include "common/elf_info.h"
 #include "common/logging/log.h"
 #include "common/path_util.h"
@@ -220,6 +224,33 @@ void ApplyPatchesFromXML(std::filesystem::path path) {
     }
 }
 
+// nhlport stage 18: keep NHL 24 (eboot 01.00) at one resolution (on by default,
+// NHLPORT_LOCK_RES=0 turns it off). In replays and intros the game steps its scene through 19 sizes between 1600x904 and
+// 1920x1080, and every step rebuilds its render targets. The render thread tests its setting
+// DynamicResolutionScaleEnable once per frame; without the jump it always takes the fixed-size path.
+static void ApplyResolutionLock() {
+    const char* env = std::getenv("NHLPORT_LOCK_RES");
+    const char* state = "off";
+    if (!env || env[0] != '0') {
+        // cmp byte ptr [rax + 0x16e], 0 ; jne <dynamic path> ; xor eax, eax
+        static constexpr u64 Offset = 0x5a44c32;
+        static constexpr std::array<u8, 15> Expected = {0x80, 0xb8, 0x6e, 0x01, 0x00,
+                                                        0x00, 0x00, 0x0f, 0x85, 0x96,
+                                                        0x1e, 0x00, 0x00, 0x31, 0xc0};
+        static constexpr std::array<u8, 6> Nop = {0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00};
+        auto* code = reinterpret_cast<u8*>(g_eboot_address + Offset);
+        if (Offset + Expected.size() <= g_eboot_image_size &&
+            std::memcmp(code, Expected.data(), Expected.size()) == 0) {
+            std::memcpy(code + 7, Nop.data(), Nop.size()); // the 6-byte jne
+            state = "on (full size)";
+        } else {
+            state = "on, but this game version is not supported";
+        }
+    }
+    LOG_INFO(Loader, "nhlport resolution lock (NHLPORT_LOCK_RES): {}", state);
+    Diag::SetSessionInfo("resolution lock (NHLPORT_LOCK_RES)", state);
+}
+
 void OnGameLoaded() {
     std::filesystem::path patch_dir = Common::FS::GetUserPath(Common::FS::PathType::PatchesDir);
     if (!patch_file.empty()) {
@@ -273,6 +304,7 @@ void OnGameLoaded() {
         }
     }
     ApplyPendingPatches();
+    ApplyResolutionLock();
 }
 
 void AddPatchToQueue(const patchInfo& patchToAdd) {

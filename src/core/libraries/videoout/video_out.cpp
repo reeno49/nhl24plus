@@ -356,7 +356,18 @@ s32 sceVideoOutSubmitEopFlip(s32 handle, u32 buf_id, u32 mode, s64 flip_arg, voi
     Platform::IrqC::Instance()->RegisterOnce(
         Platform::InterruptId::GfxFlip, [=](Platform::InterruptId irq) {
             ASSERT_MSG(irq == Platform::InterruptId::GfxFlip, "An unexpected IRQ occured");
-            ASSERT_MSG(port->buffer_labels[buf_id] == 1, "Out of order flip IRQ");
+            // nhlport: was an ASSERT. The EOP that writes the label comes before the flip NOP in
+            // the same stream, so the GPU work is done; a 0 here means the present thread cleared
+            // the label late (GPU thread a frame ahead). Log it and flip anyway.
+            if (port->buffer_labels[buf_id] != 1) {
+                static std::atomic<u32> late_clears{0};
+                const u32 n = late_clears.fetch_add(1, std::memory_order_relaxed);
+                if (n < 20 || n % 100 == 0) {
+                    LOG_WARNING(Lib_VideoOut, "nhlport: flip IRQ for buffer {} found label {} (#{})",
+                                buf_id, port->buffer_labels[buf_id], n + 1);
+                }
+                port->buffer_labels[buf_id] = 1;
+            }
             const auto result = driver->SubmitFlip(port, buf_id, flip_arg, true);
             ASSERT_MSG(result, "EOP flip submission failed");
         });

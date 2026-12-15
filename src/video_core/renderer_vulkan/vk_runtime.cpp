@@ -477,8 +477,33 @@ void Runtime::CopyColorAndDepth(VideoCore::Image* src, VideoCore::Image* dst) {
         } else {
             // Perform depth from/to color copy using the intermediate copy buffer.
             static constexpr size_t COPY_BUFFER_SIZE = 128_MB;
+            // nhlport: upstream always asked for a full 128 MB scratch buffer in VRAM here, and
+            // several of them stay alive at once (about 1.3 GB seen in NHL 24). Size the request
+            // from what CopyImageWithBuffer will really copy (same per-mip math), plus slack.
+            u64 needed = 0;
+            {
+                const u32 mips = std::min(src->info.resources.levels, dst->info.resources.levels);
+                const u32 layers = std::min(src->info.resources.layers, dst->info.resources.layers);
+                for (u32 mip = 0; mip < mips; ++mip) {
+                    vk::BufferImageCopy c = {
+                        .imageSubresource{
+                            .aspectMask = src->aspect_mask & ~vk::ImageAspectFlagBits::eStencil,
+                            .mipLevel = mip,
+                            .baseArrayLayer = 0,
+                            .layerCount = layers,
+                        },
+                        .imageExtent = {std::max(src->info.size.width >> mip, 1u),
+                                        std::max(src->info.size.height >> mip, 1u),
+                                        std::max(src->info.size.depth >> mip, 1u)},
+                    };
+                    needed = Common::AlignUp(needed + BufferImageCopySize(c, src->info.pixel_format),
+                                             16);
+                }
+            }
+            const u64 request_size =
+                std::min<u64>(COPY_BUFFER_SIZE, Common::AlignUp(needed + 64_KB, 64_KB));
             const auto copy_ref =
-                staging_pool.Request(COPY_BUFFER_SIZE, VideoCore::MemoryType::DeviceLocal);
+                staging_pool.Request(request_size, VideoCore::MemoryType::DeviceLocal);
             CopyImageWithBuffer(src, dst, copy_ref.buffer, copy_ref.offset);
         }
     } else if (src->info.num_samples == 1 && dst->info.num_samples > 1 &&
@@ -631,6 +656,31 @@ void Runtime::ClearImage(VideoCore::Image* dst, const VideoCore::SubresourceRang
     const auto cmdbuf = scheduler.CommandBuffer();
     cmdbuf.clearColorImage(dst->GetImage(), vk::ImageLayout::eTransferDstOptimal, clear_value.color,
                            vk_range);
+
+    dst->flags |= VideoCore::ImageFlagBits::GpuModified;
+    dst->flags &= ~VideoCore::ImageFlagBits::Dirty;
+}
+
+void Runtime::ClearDepthImage(VideoCore::Image* dst) {
+    scheduler.EndRendering();
+
+    const bool needs_flush =
+        Transit(dst, vk::ImageLayout::eTransferDstOptimal, vk::PipelineStageFlagBits2::eClear,
+                vk::AccessFlagBits2::eTransferWrite);
+    if (needs_flush) {
+        FlushBarriers();
+    }
+
+    const vk::ImageSubresourceRange vk_range = {
+        .aspectMask = dst->aspect_mask,
+        .baseMipLevel = 0,
+        .levelCount = VK_REMAINING_MIP_LEVELS,
+        .baseArrayLayer = 0,
+        .layerCount = VK_REMAINING_ARRAY_LAYERS,
+    };
+    const auto cmdbuf = scheduler.CommandBuffer();
+    cmdbuf.clearDepthStencilImage(dst->GetImage(), vk::ImageLayout::eTransferDstOptimal,
+                                  vk::ClearDepthStencilValue{0.0f, 0}, vk_range);
 
     dst->flags |= VideoCore::ImageFlagBits::GpuModified;
     dst->flags &= ~VideoCore::ImageFlagBits::Dirty;

@@ -48,6 +48,7 @@ struct RedZonePatchResult {
     u64 inplace_cpu_patch_instruction_count{};
     u64 uncovered_inplace_cpu_patch_instruction_count{};
     u64 uncovered_unsupported_cpu_patch_instruction_count{};
+    u64 misread_jump_table_function_count{};
 
     RedZonePatchResult& operator+=(const RedZonePatchResult& other) {
         function_count += other.function_count;
@@ -68,6 +69,7 @@ struct RedZonePatchResult {
             other.uncovered_inplace_cpu_patch_instruction_count;
         uncovered_unsupported_cpu_patch_instruction_count +=
             other.uncovered_unsupported_cpu_patch_instruction_count;
+        misread_jump_table_function_count += other.misread_jump_table_function_count;
         return *this;
     }
 };

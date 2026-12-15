@@ -332,6 +332,11 @@ void Module::LoadModuleToMemory(u32& max_tls_index) {
                 total.patched_cpu_patch_instruction_count, total.cpu_patch_instruction_count,
                 total.unsupported_cpu_patch_instruction_count,
                 total.indirect_red_zone_function_count);
+            LOG_INFO(Core_Linker,
+                     "Red-zone protection for {}: {}/{} memory instructions patched in {} "
+                     "functions; {} functions with a misread jump table decoded again",
+                     name, total.patched_memory_instruction_count, total.memory_instruction_count,
+                     total.red_zone_function_count, total.misread_jump_table_function_count);
             if (total.stack_dependent_memory_instruction_count != 0 ||
                 total.control_flow_memory_instruction_count != 0 ||
                 total.unrelocatable_memory_instruction_count != 0 ||

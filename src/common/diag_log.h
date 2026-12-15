@@ -21,6 +21,7 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <vector>
 #include <utility>
 #include <fmt/format.h>
 #include "common/types.h"
@@ -65,6 +66,10 @@ inline std::atomic<u64> swapchain_recreates{0};
 inline std::atomic<u64> cs_meta_clear{0};  ///< dispatches replaced by a metadata clear
 inline std::atomic<u64> cs_image_copy{0};  ///< dispatches replaced by an image copy
 inline std::atomic<u64> cs_image_clear{0}; ///< dispatches replaced by an image clear
+inline std::atomic<u64> unmap_calls{0};   ///< Rasterizer::UnmapMemory calls (nhlport)
+inline std::atomic<u64> unmap_synced{0};  ///< guest-thread unmaps handed to the GPU thread
+inline std::atomic<u64> unmap_skipped{0}; ///< guest-thread unmaps with no image in range
+inline std::atomic<u64> unmap_wait_ns{0}; ///< time guest threads waited for those hand-offs
 inline std::atomic<u64> cs_hle{0};         ///< dispatches executed by a HLE shader implementation
 } // namespace C
 
@@ -105,6 +110,12 @@ void ArmCapture(std::string note);
 /// NHL 24 UI composites 2c569595 and 5bb1bf02).
 bool CaptureMatchesDispatch(u64 pgm_hash);
 
+/// nhlport stage 15 (pass inspector): ask for a frame dump (every pass image of one frame as PNG).
+/// ArmCapture (the F1 diag-mark hotkey) calls it too; the GPU thread takes it with
+/// ConsumePassDumpRequest when NHLPORT_PASS_INSPECT=1, otherwise it is ignored.
+void RequestPassDump();
+bool ConsumePassDumpRequest();
+
 /// True once per marker: the present thread then requests a game screenshot for correlation.
 bool ConsumeMarkerScreenshot();
 
@@ -112,11 +123,49 @@ bool ConsumeMarkerScreenshot();
 void OnFramePresented(double dt_ms, u32 vo_width, u32 vo_height, u32 flip_pending,
                       u64 flip_count);
 
+/// GPU thread: samples the CPU core it runs on (call about once per 64 draws). The first call
+/// also logs the thread's priority / affinity and the machine's performance vs efficiency cores.
+void SampleGpuCore();
+
 /// GPU thread: a flip packet was processed = the game finished one GPU frame.
 void OnGpuFrameBoundary();
 
 /// GPU thread: a render pass begins with this framebuffer size (depth target bound or not).
 void NoteRenderPass(u32 width, u32 height, bool has_depth);
+
+/// GPU thread (nhlport stage 14a, NHLPORT_PASS_STATS=1): one draw went into a pass of this kind
+/// (framebuffer size, depth bound, colour attachment count). regs_depth_only / reg_w / reg_h are
+/// what the stage 14b register check sees (the depth buffer size NHLPORT_SKIP_PASS matches).
+/// Per GPU frame the kinds go to <user>/log/nhl24_passes.csv.
+void NotePassDraw(u32 width, u32 height, bool has_depth, u32 num_color, bool regs_depth_only,
+                  u32 reg_w, u32 reg_h);
+
+/// GPU thread (nhlport stage 14b): a draw matched NHLPORT_SKIP_PASS (depth buffer reg_w x reg_h);
+/// skipped = false when it was kept because it carries the pass's depth clear.
+void NotePassSkip(u32 reg_w, u32 reg_h, bool skipped);
+
+/// GPU thread (nhlport stage 14c, NHLPORT_SKIP_WARMUP): a skip-listed draw was drawn normally
+/// because its target is still warming up.
+void NotePassWarm(bool colour);
+
+/// GPU thread (nhlport stage 14c): a new skip-listed target (address + extent hint) was seen
+/// (done = false) or finished its warm-up (done = true). Logged as "pass-warm:" lines.
+void NoteWarmTarget(u64 address, u32 extent_w, u32 extent_h, u32 reg_w, u32 reg_h, bool colour,
+                    bool done);
+
+/// GPU thread (nhlport stage 14c, NHLPORT_SKIP_CPASS): a draw matched the colour pass skip list;
+/// skipped = false when it was kept because it carries a clear.
+void NoteColourSkip(u32 w, u32 h, bool skipped);
+
+/// GPU thread (nhlport stage 14c, NHLPORT_PASS_DRAWSTATS): one draw into the watched depth-only
+/// pass (vertex/pixel shader addresses, index count; 0 for indirect draws).
+/// Aggregated per shader pair into <user>/log/nhl24_passdraws.csv (rewritten every ~30 s).
+void NotePassDrawDetail(u64 vs_address, u64 ps_address, u32 num_indices, bool indexed,
+                        bool indirect, bool skipped);
+
+/// GPU thread (nhlport stage 14c, NHLPORT_PASS_TIMERS): GPU-thread time of one draw; credited to
+/// the pass kind NotePassDraw saw last when attributed, else to the unattributed total.
+void NotePassTime(u64 ns, bool attributed);
 
 /// GPU thread: a compute dispatch was replaced by an emulator fast path (kind = "meta-clear",
 /// "image-copy", "image-clear"); logged once per (shader, target address), counted for the
@@ -147,5 +196,18 @@ void SetWindowProbe(WindowProbe probe);
 void SetHostCacheProbe(HostCacheProbe probe);
 /// Polled every 2 ms by a diag thread so GPU completions are observed promptly (busy estimate).
 void SetGpuRefreshProbe(GpuRefreshProbe probe);
+
+/// nhlport on-demand guest memory scanner: writing a text file <user>/captures/scan makes the diag
+/// thread search all mapped guest memory for the patterns in it (whitespace separated tokens:
+/// "83500000" = int32, "f:83.5" = float, "d:83.5" = double, "i:1,2,3" = int32 sequence,
+/// "h:deadbeef" = raw bytes; empty file = default cap/CBA patterns). Hits go to nhl24_diag.log.
+struct ScanRegion {
+    u64 base;
+    u64 size;
+    u32 type;
+    std::string name;
+};
+using ScanRegionsProbe = std::function<std::vector<ScanRegion>()>;
+void SetScanRegionsProbe(ScanRegionsProbe probe);
 
 } // namespace Diag

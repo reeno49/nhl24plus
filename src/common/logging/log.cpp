@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2025-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <filesystem>
 #include <cstdlib>
 #include <iostream>
 #include <string>
@@ -157,9 +158,17 @@ void Switch(std::string_view game_filename, bool append_log) {
     UpdateLogFlushLevel(EmulatorSettings.GetLogFlushLevel());
 
     g_shad_file_sink->_size_limit = EmulatorSettings.GetLogSizeLimit();
-    g_shad_file_sink->session_file_helper_.open(
-        (GetUserPath(Common::FS::PathType::LogDir) / game_filename).string(),
-        !(append_log || EmulatorSettings.IsLogAppend()));
+    const auto log_path = GetUserPath(Common::FS::PathType::LogDir) / game_filename;
+    const bool truncate = !(append_log || EmulatorSettings.IsLogAppend());
+    if (truncate) {
+        std::error_code ec;
+        if (std::filesystem::exists(log_path, ec)) {
+            auto old_path = log_path;
+            old_path.replace_extension(".old" + log_path.extension().string());
+            std::filesystem::rename(log_path, old_path, ec);
+        }
+    }
+    g_shad_file_sink->session_file_helper_.open(log_path.string(), truncate);
 }
 
 void Shutdown() {

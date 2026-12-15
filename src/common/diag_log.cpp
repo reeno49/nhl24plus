@@ -10,6 +10,8 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <cctype>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -34,11 +36,13 @@
 #include <unistd.h>
 #endif
 
+#include "common/decoder.h"
 #include "common/diag_log.h"
 #include "common/logging/log.h"
 #include "common/path_util.h"
 #include "common/thread.h"
 #include "video_core/perf_counters.h"
+#include "video_core/draw_census.h" // nhlport stage 12a
 
 namespace Diag {
 
@@ -120,7 +124,17 @@ struct Counters {
         tc_overlap, tc_incompat, cpu_inval, cp_inval, gpu_inval, refresh, refresh_bytes, streamed,
         snapshots, render_passes, file_opens, file_reads, file_bytes, audio_out, audio_wait_ns,
         threads_created, flip_full, swap_recreates, cs_meta_clear, cs_image_copy, cs_image_clear,
-        cs_hle;
+        cs_hle, unmaps, unmap_sync, unmap_skip, unmap_wait_ns;
+    // nhlport draw-phase profiler (filled after the designated initializers in Snapshot)
+    u64 prof_draws, prof_ind, prof_disp;
+    std::array<u64, VideoCore::Perf::ProfPhaseCount> prof;
+    std::array<u64, VideoCore::Perf::ProfSubCount> sub;
+    u64 stream_n, stream_bytes, arena_n;
+    std::array<u64, VideoCore::Perf::PipeSubCount> pipe; // stage 10a
+    u64 pipe_calls, pipe_hit, pipe_miss;
+    std::array<u64, VideoCore::Perf::SpecCountN> spec; // stage 10b
+    std::array<u64, VideoCore::Perf::BiCountN> bufin;  // stage 11a
+    u64 dt_draws, dt_waits, dt_wait_ns, dt_full, dt_busy_ns; // draw recorder thread
 };
 
 /// A compute dispatch kind replaced by an emulator fast path (one entry per kind + shader).
@@ -138,7 +152,7 @@ Counters Snapshot() {
     for (const auto& f : P::tc_free) {
         freed += ld(f);
     }
-    return Counters{
+    Counters c{
         .gpu_frame = ld(P::gpu_frame),
         .gfx_submits = ld(C::guest_gfx_submits),
         .asc_submits = ld(C::guest_asc_submits),
@@ -187,7 +201,44 @@ Counters Snapshot() {
         .cs_image_copy = ld(C::cs_image_copy),
         .cs_image_clear = ld(C::cs_image_clear),
         .cs_hle = ld(C::cs_hle),
+        .unmaps = ld(C::unmap_calls),
+        .unmap_sync = ld(C::unmap_synced),
+        .unmap_skip = ld(C::unmap_skipped),
+        .unmap_wait_ns = ld(C::unmap_wait_ns),
+        .prof_draws = ld(P::prof_draws),
+        .prof_ind = ld(P::prof_indirect),
+        .prof_disp = ld(P::prof_dispatch),
+        .prof = {},
+        .sub = {},
+        .stream_n = ld(P::prof_stream_n),
+        .stream_bytes = ld(P::prof_stream_bytes),
+        .arena_n = ld(P::prof_arena_n),
+        .pipe = {},
+        .pipe_calls = ld(P::pipe_calls),
+        .pipe_hit = ld(P::pipe_memo_hit),
+        .pipe_miss = ld(P::pipe_memo_miss),
     };
+    for (u32 i = 0; i < P::PipeSubCount; ++i) {
+        c.pipe[i] = ld(P::pipe_sub_ns[i]);
+    }
+    for (u32 i = 0; i < P::SpecCountN; ++i) {
+        c.spec[i] = ld(P::spec_count[i]);
+    }
+    for (u32 i = 0; i < P::BiCountN; ++i) {
+        c.bufin[i] = ld(P::bufin[i]);
+    }
+    c.dt_draws = ld(P::dt_draws);
+    c.dt_waits = ld(P::dt_waits);
+    c.dt_wait_ns = ld(P::dt_wait_ns);
+    c.dt_full = ld(P::dt_full);
+    c.dt_busy_ns = ld(P::dt_busy_ns);
+    for (u32 i = 0; i < P::ProfPhaseCount; ++i) {
+        c.prof[i] = ld(P::prof_ns[i]);
+    }
+    for (u32 i = 0; i < P::ProfSubCount; ++i) {
+        c.sub[i] = ld(P::prof_sub_ns[i]);
+    }
+    return c;
 }
 
 struct State {
@@ -244,6 +295,46 @@ struct State {
     std::map<u64, u64> res_hist; ///< packed size -> GPU frames
     std::map<u64, u64> res_hist_reported;
 
+    // nhlport stage 14a/14b: draws per pass kind in the current GPU frame (GPU thread only;
+    // the finished row goes to passes_buf under frame_mutex). Kind key = (w << 40) | (h << 24) |
+    // (has_depth << 8) | colour attachment count.
+    struct PassKind {
+        u64 key;
+        u32 draws;
+        u32 regs_depth_only; ///< draws the stage 14b register check calls depth-only
+        u64 reg;             ///< depth buffer size from the registers ((w << 32) | h), first draw
+        u64 ns;              ///< stage 14c: GPU-thread draw time credited to this kind
+    };
+    std::FILE* passes = nullptr;
+    std::string passes_buf;
+    std::array<PassKind, 24> pass_kinds{};
+    u32 pass_kind_count = 0;
+    u32 pass_overflow = 0;
+    u32 pass_skipped = 0;
+    u32 pass_kept_clear = 0;
+    std::vector<u64> pass_seen; ///< kinds already described in the diag log
+    std::atomic<u64> skip_total{0};
+    std::atomic<u64> skip_kept_total{0};
+    // nhlport stage 14c (GPU thread unless noted)
+    u32 pass_cur = ~0u;      ///< pass_kinds index NotePassDraw used last (timer attribution)
+    u64 pass_unattr_ns = 0;  ///< draw time with no pass kind (filtered/skipped draws, overflow)
+    u32 pass_warm = 0;       ///< draws kept by the warm-up this frame
+    u32 pass_cskipped = 0;   ///< draws dropped by NHLPORT_SKIP_CPASS this frame
+    u32 warm_log_lines = 0;
+    std::atomic<u64> warm_total{0};
+    std::atomic<u64> cskip_total{0};
+    std::atomic<u64> ckept_total{0};
+    struct DrawAgg {
+        u64 draws = 0, frames = 0, first_frame = 0, last_frame = 0, idx_sum = 0, idx_draws = 0;
+        u32 idx_min = ~0u, idx_max = 0;
+        u64 indexed = 0, indirect = 0, skipped = 0;
+    };
+    std::mutex ds_mutex; ///< guards the drawstats fields below (GPU thread + shutdown)
+    std::filesystem::path ds_path; ///< nhl24_passdraws.csv; empty = NHLPORT_PASS_DRAWSTATS off
+    std::map<std::pair<u64, u64>, DrawAgg> ds;
+    std::array<u64, 7> ds_hist{}; ///< index counts <=6, <=36, <=300, <=3000, <=30000, more, indirect
+    u64 ds_frames = 0, ds_last_frame = ~u64{0}, ds_last_dump = 0;
+
     // Compute dispatches replaced by fast paths.
     std::mutex shortcut_mutex;
     std::map<std::string, ShortcutRec> shortcuts;
@@ -260,6 +351,7 @@ struct State {
     WindowProbe window_probe;
     HostCacheProbe host_cache_probe;
     GpuRefreshProbe gpu_refresh_probe;
+    ScanRegionsProbe scan_probe; // nhlport memory scanner
     std::thread gpu_poll;
     std::atomic<bool> gpu_poll_stop{false};
 
@@ -346,7 +438,13 @@ constexpr const char* FramesHeader =
     "tc_expand,tc_depth_rec,tc_overlap,tc_incompat,cpu_inval,cp_inval,gpu_inval,refresh,"
     "refresh_kb,streamed,snapshots,scene_w,scene_h,rt_sizes,render_passes,vo_w,vo_h,win_w,win_h,"
     "flip_pending,file_reads,file_kb,audio_out,audio_wait_ms,cpu_ms,gpu_thr_ms,present_ms,sim_ms,"
-    "render_ms,jobs_ms,page_faults,cs_meta_clear,cs_image_copy,cs_image_clear,cs_hle,flags";
+    "render_ms,jobs_ms,page_faults,cs_meta_clear,cs_image_copy,cs_image_clear,cs_hle,"
+    "p_pop,p_filter,p_pipeline,p_targets,p_buffers,p_textures,p_dma,p_begin,p_vertex,p_barrier,"
+    "p_desc,p_dynamic,p_renderpass,p_cmd,p_reset,p_indirect,p_dispatch,p_draws,p_ind_n,p_disp_n,"
+    "s_tgt_find,s_tex_find,s_tex_view,s_tex_transit,s_buf_stream,s_buf_arena,s_buf_special,"
+    "s_buf_inval,s_buf_access,stream_n,stream_kb,"
+    "pp_key,pp_rtinfo,pp_spec,pp_key2,pp_lookup,pp_calls,pp_memo_hit,pp_memo_miss,"
+    "flags,dt_draws,dt_waits,dt_wait_ms,dt_full,dt_busy_ms";
 
 u8 SlotFor(std::string_view name, bool& is_key) {
     is_key = true;
@@ -789,6 +887,134 @@ std::string ThreadTable(State& s, size_t max_rows) {
     return out;
 }
 
+// ---- nhlport stage 7: core / power / timer diagnostics -----------------------------------------
+std::atomic<u64> g_core_hist[64]{};
+u8 g_core_class[64]{}; // 0 = efficiency (or unknown), 1 = performance
+bool g_core_hybrid = false;
+
+#ifdef _WIN32
+/// Fills g_core_class from the processor topology (highest EfficiencyClass = performance core).
+std::string DetectCoreClasses() {
+    DWORD len = 0;
+    GetLogicalProcessorInformationEx(RelationProcessorCore, nullptr, &len);
+    if (len == 0) {
+        return "unknown";
+    }
+    std::vector<u8> buf(len);
+    if (!GetLogicalProcessorInformationEx(
+            RelationProcessorCore, reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(buf.data()),
+            &len)) {
+        return "unknown";
+    }
+    struct Core {
+        u8 eff;
+        u64 mask;
+        u16 group;
+    };
+    std::vector<Core> cores;
+    u8 max_eff = 0;
+    for (size_t off = 0; off < len;) {
+        const auto* e = reinterpret_cast<const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(buf.data() + off);
+        if (e->Relationship == RelationProcessorCore) {
+            cores.push_back({e->Processor.EfficiencyClass,
+                             u64(e->Processor.GroupMask[0].Mask), e->Processor.GroupMask[0].Group});
+            max_eff = std::max(max_eff, e->Processor.EfficiencyClass);
+        }
+        off += e->Size;
+    }
+    std::string p_list, e_list;
+    for (const Core& c : cores) {
+        if (c.group != 0) {
+            continue;
+        }
+        for (u32 b = 0; b < 64; ++b) {
+            if (c.mask >> b & 1) {
+                const bool perf = (c.eff == max_eff);
+                g_core_class[b] = perf ? 1 : 0;
+                (perf ? p_list : e_list) += fmt::format(" {}", b);
+            }
+        }
+        if (c.eff != max_eff) {
+            g_core_hybrid = true;
+        }
+    }
+    return fmt::format("performance cores (logical):{} | efficiency cores:{}{}", p_list,
+                       e_list.empty() ? " none" : e_list, g_core_hybrid ? "" : " (not hybrid)");
+}
+
+/// One line: power source, power mode (overlay scheme) and system timer resolution.
+std::string PowerTimerText() {
+    std::string out;
+    SYSTEM_POWER_STATUS ps{};
+    if (GetSystemPowerStatus(&ps)) {
+        out += fmt::format("AC {}, battery {}%", ps.ACLineStatus == 1 ? "plugged in" : "NOT plugged in",
+                           int(ps.BatteryLifePercent));
+    }
+    using OverlayFn = DWORD(WINAPI*)(GUID*);
+    if (HMODULE pp = LoadLibraryA("powrprof.dll")) {
+        if (auto fn = reinterpret_cast<OverlayFn>(GetProcAddress(pp, "PowerGetEffectiveOverlayScheme"))) {
+            GUID g{};
+            if (fn(&g) == 0) {
+                const char* name = "custom";
+                const auto eq = [&](u32 d1, u16 d2, u16 d3) {
+                    return g.Data1 == d1 && g.Data2 == d2 && g.Data3 == d3;
+                };
+                if (eq(0xded574b5, 0x45a0, 0x4f42)) {
+                    name = "Best performance";
+                } else if (eq(0x961cc777, 0x2547, 0x4f9d)) {
+                    name = "Best power efficiency";
+                } else if (eq(0x3af9b8d9, 0x7c97, 0x431d)) {
+                    name = "Better battery";
+                } else if (eq(0, 0, 0)) {
+                    name = "Balanced / Better performance";
+                }
+                out += fmt::format(", power mode: {}", name);
+            }
+        }
+    }
+    using TimerFn = LONG(NTAPI*)(PULONG, PULONG, PULONG);
+    if (HMODULE nt = GetModuleHandleA("ntdll.dll")) {
+        if (auto fn = reinterpret_cast<TimerFn>(GetProcAddress(nt, "NtQueryTimerResolution"))) {
+            ULONG mn = 0, mx = 0, cur = 0;
+            if (fn(&mn, &mx, &cur) == 0) {
+                out += fmt::format(", timer resolution {:.2f} ms (best {:.2f} ms)", cur / 10000.0,
+                                   mx / 10000.0);
+            }
+        }
+    }
+    return out;
+}
+
+bool OnAc() {
+    SYSTEM_POWER_STATUS ps{};
+    return GetSystemPowerStatus(&ps) && ps.ACLineStatus == 1;
+}
+#else
+std::string DetectCoreClasses() { return "n/a"; }
+std::string PowerTimerText() { return "n/a"; }
+bool OnAc() { return true; }
+#endif
+
+/// "gpu thread cores: P 93% E 7%" for the draws sampled since the last call (diag thread only).
+std::string CoreShareText() {
+    static u64 prev[64]{};
+    u64 p = 0, e = 0;
+    for (u32 i = 0; i < 64; ++i) {
+        const u64 v = g_core_hist[i].load(std::memory_order_relaxed);
+        (g_core_class[i] ? p : e) += v - prev[i];
+        prev[i] = v;
+    }
+    const u64 n = p + e;
+    if (n == 0) {
+        return "gpu thread cores: no samples";
+    }
+    if (!g_core_hybrid) {
+        return fmt::format("gpu thread cores: {} samples (not hybrid)", n);
+    }
+    return fmt::format("gpu thread cores: P {:.0f}% E {:.0f}% ({} samples)", 100.0 * double(p) / double(n),
+                       100.0 * double(e) / double(n), n);
+}
+
 std::string MemoryLine(State& s, const ProcMem& pm, u64 pf_delta, double interval) {
     std::string out = fmt::format("memory: working set {} MB, private {} MB, page faults +{} ({:.0f}/s)",
                                   pm.working_set >> 20, pm.private_bytes >> 20, pf_delta,
@@ -888,6 +1114,16 @@ void FlushFrames(State& s) {
         std::fwrite(buf.data(), 1, buf.size(), s.frames);
         std::fflush(s.frames);
     }
+    // nhlport stage 14a
+    std::string pbuf;
+    {
+        std::scoped_lock lk{s.frame_mutex};
+        pbuf.swap(s.passes_buf);
+    }
+    if (!pbuf.empty() && s.passes) {
+        std::fwrite(pbuf.data(), 1, pbuf.size(), s.passes);
+        std::fflush(s.passes);
+    }
 }
 
 void WriteSummary(State& s, double interval) {
@@ -934,7 +1170,8 @@ void WriteSummary(State& s, double interval) {
         "({} KB) streamed {} snapshots {} | dropped draws: no-pipeline {} bind-fail {} | compute "
         "fast paths: meta-clear {} image-copy {} image-clear {} hle {} | "
         "files: opens {} reads {} ({} KB) | audio: outputs {} (thread blocked {:.0f} ms) | threads +{} | "
-        "flip queue full {} swapchain recreated {} | scene {}",
+        "flip queue full {} swapchain recreated {} | unmaps {} (to gpu thread {}, wait {:.1f} ms; "
+        "no image {}) | scene {}",
         interval, frames_part, d(&Counters::gpu_frame), double(d(&Counters::draws)) / frames,
         double(d(&Counters::dispatches)) / frames, double(d(&Counters::render_passes)) / frames,
         double(d(&Counters::gfx_submits)) / frames, double(d(&Counters::asc_submits)) / frames,
@@ -954,10 +1191,765 @@ void WriteSummary(State& s, double interval) {
         d(&Counters::file_bytes) >> 10,
         d(&Counters::audio_out), double(d(&Counters::audio_wait_ns)) / 1e6,
         d(&Counters::threads_created), d(&Counters::flip_full), d(&Counters::swap_recreates),
-        ResolutionHistogram(s, true));
+        d(&Counters::unmaps), d(&Counters::unmap_sync), double(d(&Counters::unmap_wait_ns)) / 1e6,
+        d(&Counters::unmap_skip), ResolutionHistogram(s, true));
+    if (VideoCore::Perf::prof_on) {
+        // nhlport draw-phase profiler: GPU-thread time per direct draw, by phase.
+        namespace P = VideoCore::Perf;
+        const u64 n_draw = d(&Counters::prof_draws);
+        const u64 n_ind = d(&Counters::prof_ind);
+        const u64 n_disp = d(&Counters::prof_disp);
+        u64 direct_ns = 0;
+        for (u32 i = 0; i < P::ProfIndirect; ++i) {
+            direct_ns += cur.prof[i] - p.prof[i];
+        }
+        const double per = n_draw ? 1.0 / double(n_draw) : 0.0;
+        std::string phases;
+        for (u32 i = 0; i < P::ProfIndirect; ++i) {
+            fmt::format_to(std::back_inserter(phases), " {} {:.2f}", P::ProfPhaseNames[i],
+                           double(cur.prof[i] - p.prof[i]) * per / 1e3);
+        }
+        std::string subs;
+        for (u32 i = 0; i < P::ProfSubCount; ++i) {
+            fmt::format_to(std::back_inserter(subs), " {} {:.2f}", P::ProfSubNames[i],
+                           double(cur.sub[i] - p.sub[i]) * per / 1e3);
+        }
+        const u64 stream_n = d(&Counters::stream_n);
+        const std::string detail = fmt::format(
+            " | {} | AC {} | inside (us/draw):{} | stream copies {:.1f}/draw ({:.0f} B avg), arena binds "
+            "{:.1f}/draw",
+            CoreShareText(), OnAc() ? "on" : "OFF", subs, double(stream_n) * per,
+            stream_n ? double(d(&Counters::stream_bytes)) / double(stream_n) : 0.0,
+            double(d(&Counters::arena_n)) * per);
+        const u64 ind_ns = cur.prof[P::ProfIndirect] - p.prof[P::ProfIndirect];
+        const u64 disp_ns = cur.prof[P::ProfDispatch] - p.prof[P::ProfDispatch];
+        // nhlport stage 10a: pipeline lookup sub-timers + last-key memo.
+        const u64 pp_calls = d(&Counters::pipe_calls);
+        const u64 pp_hit = d(&Counters::pipe_hit), pp_miss = d(&Counters::pipe_miss);
+        std::string pp_detail;
+        if (pp_calls != 0) {
+            pp_detail = " | pipeline (us/lookup):";
+            for (u32 i = 0; i < P::PipeSubCount; ++i) {
+                fmt::format_to(std::back_inserter(pp_detail), " {} {:.2f}", P::PipeSubNames[i],
+                               double(cur.pipe[i] - p.pipe[i]) / double(pp_calls) / 1e3);
+            }
+            fmt::format_to(std::back_inserter(pp_detail), " ({} lookups)", pp_calls);
+        }
+        if (pp_hit + pp_miss != 0) {
+            fmt::format_to(std::back_inserter(pp_detail), " | pipeline memo: {} hit {} miss ({:.0f}%)",
+                           pp_hit, pp_miss, 100.0 * double(pp_hit) / double(pp_hit + pp_miss));
+        }
+        // nhlport draw recorder thread (NHLPORT_DRAW_THREAD=1).
+        if (cur.dt_draws != p.dt_draws) {
+            fmt::format_to(std::back_inserter(pp_detail),
+                           " | draw thread: {} draws, {} drains ({:.1f} ms), {} full, busy {:.1f} ms",
+                           cur.dt_draws - p.dt_draws, cur.dt_waits - p.dt_waits,
+                           double(cur.dt_wait_ns - p.dt_wait_ns) / 1e6, cur.dt_full - p.dt_full,
+                           double(cur.dt_busy_ns - p.dt_busy_ns) / 1e6);
+        }
+        // nhlport stage 11a: inside the buffers phase (NHLPORT_BUF_PROF=1).
+        {
+            const auto bi = [&](P::BufIn k) { return cur.bufin[k] - p.bufin[k]; };
+            if (n_draw != 0 && bi(P::BiSyncCalls) + bi(P::BiStreamN) != 0) {
+                fmt::format_to(std::back_inserter(pp_detail), " | buffers inside (us/draw):");
+                for (u32 i = 0; i < P::BiTimeCount; ++i) {
+                    fmt::format_to(std::back_inserter(pp_detail), " {} {:.2f}", P::BufInNames[i],
+                                   double(bi(P::BufIn(i))) * per / 1e3);
+                }
+                const u64 sn = bi(P::BiStreamN), rep = bi(P::BiStreamRepeat);
+                const u64 sync_n = bi(P::BiSyncCalls), up = bi(P::BiSyncUploads);
+                fmt::format_to(
+                    std::back_inserter(pp_detail),
+                    " | arena: {:.2f} syncs/draw, {} uploaded ({:.0f}%, {:.0f} KB), {} from image, "
+                    "{:.2f} written/draw | stream repeats: {} of {} ({:.0f}%, {:.0f} KB, {} same "
+                    "frame)",
+                    double(sync_n) * per, up, sync_n ? 100.0 * double(up) / double(sync_n) : 0.0,
+                    double(bi(P::BiSyncBytes)) / 1024.0, bi(P::BiSyncImage),
+                    double(bi(P::BiWritten)) * per, rep, sn,
+                    sn ? 100.0 * double(rep) / double(sn) : 0.0,
+                    double(bi(P::BiStreamRepeatBytes)) / 1024.0, bi(P::BiStreamSameFrame));
+                // stage 11b: texel image sync outcomes + memo
+                const u64 si = bi(P::BiSyncImage);
+                if (si != 0) {
+                    const auto pct = [&](P::BufIn k) { return 100.0 * double(bi(k)) / double(si); };
+                    fmt::format_to(
+                        std::back_inserter(pp_detail),
+                        " | texel sync: {:.2f}/draw, {:.3f} us/call, none {:.0f}% meta {:.0f}% "
+                        "filtered {:.0f}% outside {:.0f}% copy {:.0f}%, memo hit {:.0f}% diff {}",
+                        double(si) * per, double(bi(P::BiSyncImg)) / double(si) / 1e3,
+                        pct(P::BiImgNone), pct(P::BiImgMeta), pct(P::BiImgFiltered),
+                        pct(P::BiImgOutside), pct(P::BiImgCopy), pct(P::BiImgMemoHit),
+                        bi(P::BiImgMemoDiff));
+                }
+                // stage 11c: tracker walk / protect / upload split
+                const u64 pc = bi(P::BiSyncProtCalls);
+                fmt::format_to(std::back_inserter(pp_detail),
+                               " | sync split: {} protects ({:.3f}/draw, {:.0f} KB, {:.2f} us each), "
+                               "{:.2f} us per upload (copy {:.2f} submit {:.2f})",
+                               pc, double(pc) * per, double(bi(P::BiSyncProtBytes)) / 1024.0,
+                               pc ? double(bi(P::BiSyncProt)) / double(pc) / 1e3 : 0.0,
+                               up ? double(bi(P::BiSyncUpCopy) + bi(P::BiSyncUpSubmit)) /
+                                        double(up) / 1e3
+                                  : 0.0,
+                               up ? double(bi(P::BiSyncUpCopy)) / double(up) / 1e3 : 0.0,
+                               up ? double(bi(P::BiSyncUpSubmit)) / double(up) / 1e3 : 0.0);
+                // stage 11d-0: re-protect sizing (all arena syncs, per GPU frame)
+                static u64 rp_last_frame = 0;
+                const u64 rp_frame_now = P::gpu_frame.load(std::memory_order_relaxed);
+                const u64 rp_frames = rp_frame_now - rp_last_frame;
+                rp_last_frame = rp_frame_now;
+                if (rp_frames != 0 && bi(P::BiRpWalks) != 0) {
+                    const double pf = 1.0 / double(rp_frames);
+                    const u64 dirt = bi(P::BiRpDirtied);
+                    fmt::format_to(
+                        std::back_inserter(pp_detail),
+                        " | reprotect: {} frames, {:.0f} syncs/frame ({:.1f} uploading), {:.1f} "
+                        "protects/frame ({:.0f} pages), re-syncs over same-frame protected pages "
+                        "{:.1f}/frame ({:.0f} pages, {:.1f} extra upload calls), dirtied {:.0f} "
+                        "pages/frame: {:.0f}% protected same frame, {:.0f}% previous frame",
+                        rp_frames, double(bi(P::BiRpWalks)) * pf, double(bi(P::BiRpUploads)) * pf,
+                        double(bi(P::BiRpProtCalls)) * pf, double(bi(P::BiRpProtPages)) * pf,
+                        double(bi(P::BiRpReWalks)) * pf, double(bi(P::BiRpRePages)) * pf,
+                        double(bi(P::BiRpExtraUploads)) * pf, double(dirt) * pf,
+                        dirt ? 100.0 * double(bi(P::BiRpHot0)) / double(dirt) : 0.0,
+                        dirt ? 100.0 * double(bi(P::BiRpHot1)) / double(dirt) : 0.0);
+                }
+            }
+        }
+        // nhlport stage 10b: GetProgram memo / find counters (graphics + compute; the ctor/find
+        // split is graphics only and needs NHLPORT_PIPE_PROF=1).
+        {
+            const auto sp = [&](P::SpecCount k) { return cur.spec[k] - p.spec[k]; };
+            const u64 m_hit = sp(P::SpecMemoHit), m_miss = sp(P::SpecMemoMiss);
+            const u64 finds = sp(P::SpecFinds);
+            if (m_hit + m_miss + sp(P::SpecMemoSkip) + finds != 0) {
+                fmt::format_to(
+                    std::back_inserter(pp_detail),
+                    " | spec: memo {} hit {} miss {} skip ({:.0f}%), {} finds avg {:.2f} cmp of "
+                    "{:.2f} perms, probe hit {} diff {}, new perms {}",
+                    m_hit, m_miss, sp(P::SpecMemoSkip),
+                    m_hit + m_miss ? 100.0 * double(m_hit) / double(m_hit + m_miss) : 0.0, finds,
+                    finds ? double(sp(P::SpecFindCmp)) / double(finds) : 0.0,
+                    finds ? double(sp(P::SpecPerms)) / double(finds) : 0.0, sp(P::SpecFastHit),
+                    sp(P::SpecFastDiff), sp(P::SpecNewPerm));
+                if (pp_calls != 0) {
+                    fmt::format_to(std::back_inserter(pp_detail),
+                                   ", us/lookup ctor {:.2f} find {:.2f}",
+                                   double(sp(P::SpecCtorNs)) / double(pp_calls) / 1e3,
+                                   double(sp(P::SpecFindNs)) / double(pp_calls) / 1e3);
+                }
+            }
+        }
+        // nhlport stage 12a: draw census summary + per-shader table (NHLPORT_CENSUS=1)
+        if (VideoCore::Census::on) {
+            WriteStamped(s, "census", VideoCore::Census::Summary());
+            VideoCore::Census::WriteTable(Common::FS::GetUserPath(Common::FS::PathType::LogDir) /
+                                          "nhl24_census.txt");
+        }
+        WriteStamped(
+            s, "drawprof",
+            fmt::format("{:.0f} s: direct draws {} ({:.0f} ms total, {:.2f} us each; us/draw:{}) | "
+                        "indirect {} ({:.0f} ms, {:.2f} us each) | dispatches {} ({:.0f} ms, "
+                        "{:.2f} us each)",
+                        interval, n_draw, double(direct_ns) / 1e6, double(direct_ns) * per / 1e3,
+                        phases, n_ind, double(ind_ns) / 1e6,
+                        n_ind ? double(ind_ns) / double(n_ind) / 1e3 : 0.0, n_disp,
+                        double(disp_ns) / 1e6,
+                        n_disp ? double(disp_ns) / double(n_disp) / 1e3 : 0.0) +
+                detail + pp_detail);
+    }
     s.prev_summary = cur;
     WriteStamped(s, "summary", line);
 }
+
+
+// ---- nhlport: on-demand guest memory scanner ------------------------------------------------
+#ifdef _WIN32
+struct ScanPattern {
+    std::string label;
+    std::string bytes;
+};
+
+std::vector<ScanPattern> ParseScanTokens(const std::string& text) {
+    std::vector<ScanPattern> out;
+    std::istringstream is(text);
+    std::string tok;
+    auto put_i32 = [](std::string& b, long long v) {
+        const s32 i = static_cast<s32>(v);
+        b.append(reinterpret_cast<const char*>(&i), 4);
+    };
+    while (is >> tok) {
+        try {
+            ScanPattern p;
+            p.label = tok;
+            if (tok.rfind("f:", 0) == 0) {
+                const float f = std::stof(tok.substr(2));
+                p.bytes.append(reinterpret_cast<const char*>(&f), 4);
+            } else if (tok.rfind("d:", 0) == 0) {
+                const double d = std::stod(tok.substr(2));
+                p.bytes.append(reinterpret_cast<const char*>(&d), 8);
+            } else if (tok.rfind("h:", 0) == 0) {
+                for (size_t i = 2; i + 1 < tok.size(); i += 2) {
+                    p.bytes.push_back(static_cast<char>(std::stoi(tok.substr(i, 2), nullptr, 16)));
+                }
+            } else if (tok.rfind("i:", 0) == 0) {
+                std::istringstream ls(tok.substr(2));
+                std::string part;
+                while (std::getline(ls, part, ',')) {
+                    put_i32(p.bytes, std::stoll(part));
+                }
+            } else {
+                put_i32(p.bytes, std::stoll(tok));
+            }
+            if (!p.bytes.empty()) {
+                out.push_back(std::move(p));
+            }
+        } catch (...) {
+        }
+    }
+    return out;
+}
+
+bool SafeRead(u64 addr, void* dst, size_t n, size_t* got) {
+    SIZE_T g = 0;
+    const BOOL ok = ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(addr), dst, n, &g);
+    *got = g;
+    return ok && g == n;
+}
+
+struct IntReplace {
+    s32 from;
+    s32 to;
+};
+
+/// Tokens "r:OLD=NEW" (decimal int32). Everything else is ignored.
+std::vector<IntReplace> ParseReplacements(const std::string& text) {
+    std::vector<IntReplace> out;
+    std::istringstream is(text);
+    std::string tok;
+    while (is >> tok) {
+        if (tok.rfind("r:", 0) != 0) {
+            continue;
+        }
+        const auto eq = tok.find('=');
+        if (eq == std::string::npos) {
+            continue;
+        }
+        try {
+            out.push_back({static_cast<s32>(std::stoll(tok.substr(2, eq - 2))),
+                           static_cast<s32>(std::stoll(tok.substr(eq + 1)))});
+        } catch (...) {
+        }
+    }
+    return out;
+}
+
+std::atomic<bool> g_scan_running{false};
+
+/// Aligned int32 find-and-replace over all mapped guest memory (readable AND writable pages only;
+/// WriteProcessMemory fails safely on the rest). Returns the number of values rewritten.
+u64 ApplyReplacements(State& s, const std::vector<IntReplace>& reps, bool verbose) {
+    ScanRegionsProbe probe;
+    {
+        std::scoped_lock lk{s.probe_mutex};
+        probe = s.scan_probe;
+    }
+    if (!probe || reps.empty()) {
+        return 0;
+    }
+    constexpr size_t kChunk = 4u << 20;
+    std::vector<s32> buf(kChunk / 4);
+    u64 changed = 0;
+    u64 failed = 0;
+    u64 logged = 0;
+    for (const auto& r : probe()) {
+        for (u64 off = 0; off < r.size; off += kChunk) {
+            const size_t n = static_cast<size_t>(std::min<u64>(kChunk, r.size - off));
+            size_t got = 0;
+            auto scan_words = [&](u64 base_addr, size_t bytes) {
+                const size_t words = bytes / 4;
+                for (size_t i = 0; i < words; ++i) {
+                    const s32 w = buf[i];
+                    for (const auto& rep : reps) {
+                        if (w != rep.from) {
+                            continue;
+                        }
+                        const u64 addr = base_addr + i * 4;
+                        SIZE_T wrote = 0;
+                        const s32 to = rep.to;
+                        if (WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<LPVOID>(addr),
+                                               &to, 4, &wrote) &&
+                            wrote == 4) {
+                            ++changed;
+                            if ((verbose || logged < 5) && logged < 200) {
+                                ++logged;
+                                Event("patch", fmt::format("{} -> {} @0x{:x} region 0x{:x} \"{}\"",
+                                                           rep.from, rep.to, addr, r.base, r.name));
+                            }
+                        } else {
+                            ++failed;
+                        }
+                    }
+                }
+            };
+            if (SafeRead(r.base + off, buf.data(), n, &got)) {
+                scan_words(r.base + off, n);
+            } else {
+                for (size_t po = 0; po < n; po += 4096) {
+                    const size_t pn = std::min<size_t>(4096, n - po);
+                    if (SafeRead(r.base + off + po, buf.data(), pn, &got)) {
+                        scan_words(r.base + off + po, pn);
+                    }
+                }
+            }
+        }
+    }
+    if (changed || failed) {
+        Event("patch", fmt::format("pass done: {} values rewritten, {} not writable", changed, failed));
+    }
+    return changed;
+}
+
+void RunScan(State& s, std::string text) {
+    ScanRegionsProbe probe;
+    {
+        std::scoped_lock lk{s.probe_mutex};
+        probe = s.scan_probe;
+    }
+    if (!probe) {
+        Event("scan", "no region probe registered");
+        g_scan_running = false;
+        return;
+    }
+    const auto reps = ParseReplacements(text);
+    auto pats = ParseScanTokens(text);
+    if (pats.empty() && reps.empty()) {
+        pats = ParseScanTokens(
+            "83500000 61700000 16700000 775000 i:83500000,61700000,0,775000,16700000,950000 "
+            "f:83.5 d:83.5");
+    }
+    constexpr size_t kMaxHitsPerPattern = 60;
+    constexpr size_t kChunk = 4u << 20;
+    size_t max_pat = 1;
+    for (const auto& p : pats) {
+        max_pat = std::max(max_pat, p.bytes.size());
+    }
+    const auto regions = probe();
+    std::vector<char> buf(kChunk + 64);
+    std::vector<size_t> hit_counts(pats.size(), 0);
+    u64 scanned = 0;
+    const auto t0 = Clock::now();
+    {
+        std::string names;
+        for (const auto& p : pats) {
+            names += p.label + " ";
+        }
+        Event("scan", fmt::format("start: {} regions, patterns: {}", regions.size(), names));
+    }
+    auto report = [&](size_t pi, const ScanRegion& r, u64 addr) {
+        ++hit_counts[pi];
+        if (hit_counts[pi] > kMaxHitsPerPattern) {
+            return;
+        }
+        std::string ctx;
+        const u64 from = addr >= 32 ? addr - 32 : addr;
+        s32 ints[28]{};
+        size_t got = 0;
+        // 28 int32 around the hit (aligned to the hit's own alignment)
+        SafeRead(from, ints, sizeof(ints), &got);
+        for (size_t i = 0; i < got / 4; ++i) {
+            ctx += fmt::format("{}{}", i ? "," : "", ints[i]);
+        }
+        Event("scan", fmt::format("HIT '{}' @0x{:x} (align{}) region 0x{:x}+0x{:x} type={} \"{}\" "
+                                  "off=0x{:x} ints@-32: {}",
+                                  pats[pi].label, addr, addr % 4, r.base, r.size, r.type, r.name,
+                                  addr - r.base, ctx));
+    };
+    for (const auto& r : regions) {
+        scanned += r.size;
+        for (u64 off = 0; off < r.size; off += kChunk) {
+            const size_t n = static_cast<size_t>(std::min<u64>(kChunk, r.size - off));
+            const size_t extra = static_cast<size_t>(std::min<u64>(max_pat - 1, r.size - off - n));
+            size_t got = 0;
+            std::string_view hay;
+            if (SafeRead(r.base + off, buf.data(), n + extra, &got)) {
+                hay = std::string_view(buf.data(), n + extra);
+                for (size_t pi = 0; pi < pats.size(); ++pi) {
+                    size_t pos = 0;
+                    while ((pos = hay.find(pats[pi].bytes, pos)) != std::string_view::npos &&
+                           pos < n) {
+                        report(pi, r, r.base + off + pos);
+                        ++pos;
+                    }
+                }
+            } else {
+                // Some pages are unreadable (GPU-tracked): scan the readable 4 KB pages only.
+                for (size_t po = 0; po < n; po += 4096) {
+                    const size_t pn = std::min<size_t>(4096, n - po);
+                    if (!SafeRead(r.base + off + po, buf.data(), pn, &got)) {
+                        continue;
+                    }
+                    hay = std::string_view(buf.data(), pn);
+                    for (size_t pi = 0; pi < pats.size(); ++pi) {
+                        size_t pos = 0;
+                        while ((pos = hay.find(pats[pi].bytes, pos)) != std::string_view::npos) {
+                            report(pi, r, r.base + off + po + pos);
+                            ++pos;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std::string summary;
+    for (size_t pi = 0; pi < pats.size(); ++pi) {
+        summary += fmt::format("{}={} ", pats[pi].label, hit_counts[pi]);
+    }
+    Event("scan", fmt::format("done: {:.0f} MB in {:.1f} s; hits: {}",
+                              static_cast<double>(scanned) / (1024.0 * 1024.0),
+                              std::chrono::duration<double>(Clock::now() - t0).count(), summary));
+    if (!reps.empty()) {
+        ApplyReplacements(s, reps, true);
+    }
+    g_scan_running = false;
+}
+
+/// Periodic patcher: while <captures>/autopatch exists, its "r:OLD=NEW" tokens are re-applied.
+void RunAutoPatch(State& s, std::string text) {
+    ApplyReplacements(s, ParseReplacements(text), false);
+    g_scan_running = false;
+}
+#endif // _WIN32
+// ---- end nhlport scanner --------------------------------------------------------------------
+
+#ifdef _WIN32
+// ---- nhlport: memory access watch (guard pages) ---------------------------------------------
+// Records which bytes of chosen guest-memory ranges the game reads/writes (roster decoding project).
+// Trigger files in the captures dir (picked up by the sampler thread, deleted when consumed):
+//   watch      lines "label 0xADDR LENGTH" -> guard those ranges; every access is recorded
+//   watchdump  content = note              -> write captures\watch_<note>.txt (accessed ranges), then clear
+//   watchstop                              -> remove all guards
+// Each access traps once (PAGE_GUARD), is recorded with its operand width (Zydis), then the page is
+// re-armed after a single step. Slow if the game scans the range in a loop; for diagnostics only.
+namespace {
+constexpr size_t kMaxWatch = 16;
+struct WatchRange {
+    std::atomic<bool> active{false};
+    char label[40]{};
+    u64 base = 0;
+    u64 len = 0;
+    std::vector<u8> rbits;
+    std::vector<u8> wbits;
+    std::vector<DWORD> prot; // original protection per page (0 = not guarded)
+    std::atomic<u64> faults{0};
+};
+WatchRange g_watch[kMaxWatch];
+std::atomic<int> g_watch_n{0};
+std::atomic<u64> g_watch_env_lo{~0ull};
+std::atomic<u64> g_watch_env_hi{0};
+PVOID g_watch_veh = nullptr;
+thread_local u64 tl_watch_pending[4];
+thread_local int tl_watch_npending = 0;
+
+void WatchMark(WatchRange& r, u64 addr, u64 width, bool write) {
+    if (addr < r.base || addr >= r.base + r.len) {
+        return;
+    }
+    if (width == 0) {
+        width = 1;
+    }
+    width = std::min<u64>(width, 65536);
+    const u64 end = std::min<u64>(addr + width, r.base + r.len);
+    auto& bits = write ? r.wbits : r.rbits;
+    for (u64 a = addr; a < end; ++a) {
+        const u64 o = a - r.base;
+        InterlockedOr8(reinterpret_cast<volatile CHAR*>(&bits[o >> 3]),
+                       static_cast<CHAR>(1u << (o & 7)));
+    }
+}
+
+WatchRange* WatchFind(u64 page, int n) {
+    for (int i = 0; i < n; ++i) {
+        WatchRange& r = g_watch[i];
+        if (r.active.load(std::memory_order_relaxed) && page + 0x1000 > r.base &&
+            page < r.base + r.len) {
+            return &r;
+        }
+    }
+    return nullptr;
+}
+
+LONG CALLBACK WatchVeh(PEXCEPTION_POINTERS ep) {
+    const DWORD code = ep->ExceptionRecord->ExceptionCode;
+    if (code == STATUS_GUARD_PAGE_VIOLATION) {
+        const u64 addr = ep->ExceptionRecord->ExceptionInformation[1];
+        const u64 page = addr & ~0xFFFull;
+        const int n = g_watch_n.load(std::memory_order_acquire);
+        WatchRange* hit = WatchFind(page, n);
+        if (!hit) {
+            if (addr >= g_watch_env_lo.load() && addr < g_watch_env_hi.load()) {
+                return EXCEPTION_CONTINUE_EXECUTION; // guard just removed by watchstop
+            }
+            return EXCEPTION_CONTINUE_SEARCH;
+        }
+        u64 width = 8;
+        const bool write = ep->ExceptionRecord->ExceptionInformation[0] == 1;
+        ZydisDecodedInstruction inst;
+        ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
+        if (ZYAN_SUCCESS(Common::Decoder::Instance()->decodeInstruction(
+                inst, ops, reinterpret_cast<void*>(ep->ContextRecord->Rip)))) {
+            for (u8 i = 0; i < inst.operand_count_visible; ++i) {
+                if (ops[i].type == ZYDIS_OPERAND_TYPE_MEMORY && ops[i].size != 0) {
+                    width = ops[i].size / 8;
+                    break;
+                }
+            }
+        }
+        WatchMark(*hit, addr, width, write);
+        hit->faults.fetch_add(1, std::memory_order_relaxed);
+        if (tl_watch_npending < 4) {
+            tl_watch_pending[tl_watch_npending++] = page;
+        }
+        ep->ContextRecord->EFlags |= 0x100; // trap flag: re-arm after this instruction
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
+    if (code == EXCEPTION_SINGLE_STEP && tl_watch_npending > 0) {
+        const int n = g_watch_n.load(std::memory_order_acquire);
+        for (int i = 0; i < tl_watch_npending; ++i) {
+            const u64 page = tl_watch_pending[i];
+            WatchRange* r = WatchFind(page, n);
+            if (!r) {
+                continue;
+            }
+            const size_t idx = static_cast<size_t>((page - (r->base & ~0xFFFull)) / 0x1000);
+            if (idx < r->prot.size() && r->prot[idx] != 0) {
+                DWORD old = 0;
+                VirtualProtect(reinterpret_cast<void*>(page), 0x1000, r->prot[idx] | PAGE_GUARD,
+                               &old);
+            }
+        }
+        tl_watch_npending = 0;
+        ep->ContextRecord->EFlags &= ~0x100u;
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+void ApplyWatch(const std::string& text) {
+    if (!g_watch_veh) {
+        g_watch_veh = AddVectoredExceptionHandler(1, WatchVeh); // before the emulator's own handler
+    }
+    std::istringstream in(text);
+    std::string line;
+    while (std::getline(in, line)) {
+        std::istringstream ls(line);
+        std::string label, a, l;
+        if (!(ls >> label >> a >> l)) {
+            continue;
+        }
+        const int idx = g_watch_n.load();
+        if (idx >= static_cast<int>(kMaxWatch)) {
+            Event("watch", "too many ranges (max 16); use watchstop first");
+            break;
+        }
+        const u64 base = std::stoull(a, nullptr, 0);
+        const u64 len = std::stoull(l, nullptr, 0);
+        if (len == 0) {
+            continue;
+        }
+        WatchRange& r = g_watch[idx];
+        std::snprintf(r.label, sizeof(r.label), "%s", label.c_str());
+        r.base = base;
+        r.len = len;
+        r.rbits.assign(static_cast<size_t>(len / 8 + 1), 0);
+        r.wbits.assign(static_cast<size_t>(len / 8 + 1), 0);
+        r.faults = 0;
+        const u64 p0 = base & ~0xFFFull;
+        const u64 p1 = (base + len + 0xFFF) & ~0xFFFull;
+        r.prot.assign(static_cast<size_t>((p1 - p0) / 0x1000), 0);
+        size_t guarded = 0;
+        for (u64 p = p0; p < p1; p += 0x1000) {
+            MEMORY_BASIC_INFORMATION mbi{};
+            if (VirtualQuery(reinterpret_cast<void*>(p), &mbi, sizeof(mbi)) == sizeof(mbi) &&
+                mbi.State == MEM_COMMIT && !(mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS))) {
+                r.prot[static_cast<size_t>((p - p0) / 0x1000)] = mbi.Protect;
+            }
+        }
+        u64 lo = g_watch_env_lo.load();
+        while (p0 < lo && !g_watch_env_lo.compare_exchange_weak(lo, p0)) {
+        }
+        u64 hi = g_watch_env_hi.load();
+        while (p1 > hi && !g_watch_env_hi.compare_exchange_weak(hi, p1)) {
+        }
+        r.active.store(true);
+        g_watch_n.store(idx + 1, std::memory_order_release);
+        for (u64 p = p0; p < p1; p += 0x1000) {
+            const DWORD pr = r.prot[static_cast<size_t>((p - p0) / 0x1000)];
+            if (pr != 0) {
+                DWORD old = 0;
+                if (VirtualProtect(reinterpret_cast<void*>(p), 0x1000, pr | PAGE_GUARD, &old)) {
+                    ++guarded;
+                } else {
+                    r.prot[static_cast<size_t>((p - p0) / 0x1000)] = 0;
+                }
+            }
+        }
+        Event("watch", fmt::format("'{}' 0x{:x}+0x{:x}: {} of {} pages guarded", r.label, base, len,
+                                   guarded, r.prot.size()));
+        // Self-test: touch the first byte of the range from this thread; it must trap exactly once.
+        {
+            const u64 f0 = r.faults.load();
+            volatile const u8* probe = reinterpret_cast<volatile const u8*>(base);
+            const u8 sink = *probe;
+            (void)sink;
+            const u64 f1 = r.faults.load();
+            Event("watch", fmt::format("selftest '{}': {}", r.label,
+                                       f1 > f0 ? "trapped OK" : "NO TRAP (guard not effective)"));
+            std::fill(r.rbits.begin(), r.rbits.end(), 0);
+            std::fill(r.wbits.begin(), r.wbits.end(), 0);
+            r.faults = 0;
+        }
+    }
+}
+
+void DumpWatch(std::string note) {
+    for (char& c : note) {
+        if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_' && c != '-') {
+            c = '_';
+        }
+    }
+    if (note.empty()) {
+        note = "dump";
+    }
+    const auto path = Common::FS::GetUserPath(Common::FS::PathType::CapturesDir) /
+                      ("watch_" + note + ".txt");
+    std::ofstream out(path);
+    const int n = g_watch_n.load(std::memory_order_acquire);
+    for (int i = 0; i < n; ++i) {
+        WatchRange& r = g_watch[i];
+        if (!r.active.load()) {
+            continue;
+        }
+        u64 total_r = 0;
+        u64 total_w = 0;
+        for (int pass = 0; pass < 2; ++pass) {
+            auto& bits = pass == 0 ? r.rbits : r.wbits;
+            u64 run_start = 0;
+            bool in_run = false;
+            for (u64 o = 0; o <= r.len; ++o) {
+                const bool set = o < r.len && (bits[o >> 3] & (1u << (o & 7))) != 0;
+                if (set && !in_run) {
+                    in_run = true;
+                    run_start = o;
+                } else if (!set && in_run) {
+                    in_run = false;
+                    out << r.label << ' ' << (pass == 0 ? 'R' : 'W') << " 0x" << std::hex
+                        << run_start << std::dec << ' ' << (o - run_start) << '\n';
+                    (pass == 0 ? total_r : total_w) += o - run_start;
+                }
+            }
+        }
+        // Are the guards still in place? (something else may re-protect these pages)
+        size_t intact = 0;
+        size_t lost = 0;
+        {
+            const u64 p0 = r.base & ~0xFFFull;
+            for (size_t k = 0; k < r.prot.size(); ++k) {
+                if (r.prot[k] == 0) {
+                    continue;
+                }
+                MEMORY_BASIC_INFORMATION mbi{};
+                const u64 p = p0 + k * 0x1000;
+                if (VirtualQuery(reinterpret_cast<void*>(p), &mbi, sizeof(mbi)) == sizeof(mbi) &&
+                    (mbi.Protect & PAGE_GUARD)) {
+                    ++intact;
+                } else {
+                    ++lost;
+                    DWORD old = 0;
+                    VirtualProtect(reinterpret_cast<void*>(p), 0x1000, r.prot[k] | PAGE_GUARD, &old);
+                }
+            }
+        }
+        Event("watch", fmt::format("guards '{}': {} intact, {} lost (re-armed)", r.label, intact, lost));
+        const u64 faults = r.faults.exchange(0);
+        std::fill(r.rbits.begin(), r.rbits.end(), 0);
+        std::fill(r.wbits.begin(), r.wbits.end(), 0);
+        Event("watch", fmt::format("dump '{}' range '{}': {} traps, {} bytes read, {} bytes written",
+                                   note, r.label, faults, total_r, total_w));
+    }
+}
+
+void StopWatch() {
+    const int n = g_watch_n.exchange(0);
+    for (int i = 0; i < n; ++i) {
+        WatchRange& r = g_watch[i];
+        r.active.store(false);
+        const u64 p0 = r.base & ~0xFFFull;
+        for (size_t k = 0; k < r.prot.size(); ++k) {
+            if (r.prot[k] != 0) {
+                DWORD old = 0;
+                VirtualProtect(reinterpret_cast<void*>(p0 + k * 0x1000), 0x1000, r.prot[k], &old);
+            }
+        }
+    }
+    Event("watch", "stopped; guards removed");
+}
+
+/// Trigger file `dump`: lines "name 0xADDR LENGTH" -> captures\dump_<name>.bin (unreadable pages = zeros).
+void DumpMem(const std::string& text) {
+    std::istringstream in(text);
+    std::string line;
+    while (std::getline(in, line)) {
+        std::istringstream ls(line);
+        std::string name, a, l;
+        if (!(ls >> name >> a >> l)) {
+            continue;
+        }
+        const u64 addr = std::stoull(a, nullptr, 0);
+        u64 len = std::stoull(l, nullptr, 0);
+        len = std::min<u64>(len, 128ull * 1024 * 1024);
+        for (char& c : name) {
+            if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_' && c != '-') {
+                c = '_';
+            }
+        }
+        std::vector<char> buf(static_cast<size_t>(len), 0);
+        size_t got = 0;
+        u64 bad_pages = 0;
+        if (!SafeRead(addr, buf.data(), buf.size(), &got)) {
+            for (u64 off = 0; off < len;) {
+                const u64 chunk = std::min<u64>(4096 - ((addr + off) & 4095), len - off);
+                size_t g = 0;
+                if (!SafeRead(addr + off, buf.data() + off, static_cast<size_t>(chunk), &g)) {
+                    std::fill_n(buf.data() + off, static_cast<size_t>(chunk), 0);
+                    ++bad_pages;
+                }
+                off += chunk;
+            }
+        }
+        const auto path = Common::FS::GetUserPath(Common::FS::PathType::CapturesDir) /
+                          ("dump_" + name + ".bin");
+        std::ofstream out(path, std::ios::binary);
+        out.write(buf.data(), static_cast<std::streamsize>(buf.size()));
+        Event("dump", fmt::format("'{}' 0x{:x}+0x{:x} written, {} unreadable pages zero-filled", name,
+                                  addr, len, bad_pages));
+    }
+}
+
+bool TakeTrigger(const std::filesystem::path& p, std::string& text) {
+    std::error_code ec;
+    if (!std::filesystem::exists(p, ec)) {
+        return false;
+    }
+    if (std::ifstream in{p}; in) {
+        text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    std::filesystem::remove(p, ec);
+    return true;
+}
+} // namespace
+// ---- end nhlport watch ----------------------------------------------------------------------
+#endif // _WIN32
 
 void SamplerThread() {
     Common::SetCurrentThreadName("nhlport:Diag");
@@ -967,6 +1959,11 @@ void SamplerThread() {
     Clock::time_point last_mem = Clock::now();
     const std::filesystem::path mark_trigger =
         Common::FS::GetUserPath(Common::FS::PathType::CapturesDir) / "diagmark";
+    const std::filesystem::path scan_trigger =
+        Common::FS::GetUserPath(Common::FS::PathType::CapturesDir) / "scan";
+    const std::filesystem::path autopatch_file =
+        Common::FS::GetUserPath(Common::FS::PathType::CapturesDir) / "autopatch";
+    Clock::time_point last_autopatch = Clock::now() - std::chrono::hours(1);
     u32 tick = 0;
     while (true) {
         {
@@ -993,6 +1990,51 @@ void SamplerThread() {
                 std::fflush(s.threads);
             }
         }
+#ifdef _WIN32
+        // nhlport: memory scan trigger file (see diag_log.h).
+        {
+            std::error_code ec;
+            if (std::filesystem::exists(scan_trigger, ec) && !g_scan_running.exchange(true)) {
+                std::string text;
+                if (std::ifstream in{scan_trigger}; in) {
+                    text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+                }
+                std::filesystem::remove(scan_trigger, ec);
+                std::thread([&s, text] { RunScan(s, text); }).detach();
+            }
+        }
+        // nhlport: memory access watch triggers (see above).
+        {
+            const auto cap = Common::FS::GetUserPath(Common::FS::PathType::CapturesDir);
+            std::string text;
+            if (TakeTrigger(cap / "watch", text)) {
+                ApplyWatch(text);
+            }
+            if (TakeTrigger(cap / "watchdump", text)) {
+                DumpWatch(text.substr(0, text.find_first_of("\r\n")));
+            }
+            if (TakeTrigger(cap / "dump", text)) {
+                DumpMem(text);
+            }
+            if (TakeTrigger(cap / "watchstop", text)) {
+                StopWatch();
+            }
+        }
+        // nhlport: persistent value patcher (file present = active, re-applied every 10 s).
+        {
+            std::error_code ec;
+            const auto now_ap = Clock::now();
+            if (std::chrono::duration<double>(now_ap - last_autopatch).count() >= 10.0 &&
+                std::filesystem::exists(autopatch_file, ec) && !g_scan_running.exchange(true)) {
+                last_autopatch = now_ap;
+                std::string text;
+                if (std::ifstream in{autopatch_file}; in) {
+                    text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+                }
+                std::thread([&s, text] { RunAutoPatch(s, text); }).detach();
+            }
+        }
+#endif
         // User marker through a file: the content becomes the note.
         {
             std::error_code ec;
@@ -1047,6 +2089,53 @@ void GpuPollThread() {
         if (probe) {
             probe();
         }
+    }
+}
+
+// nhlport stage 14c: (re)writes nhl24_passdraws.csv from the per-draw stats of the watched
+// depth-only pass, one row per vertex/pixel shader pair, most draws first. final = also log a
+// "pass-draws:" summary line.
+void DumpDrawStats(State& s, bool final) {
+    if (s.ds_path.empty()) {
+        return;
+    }
+    std::vector<std::pair<std::pair<u64, u64>, State::DrawAgg>> rows;
+    std::array<u64, 7> hist{};
+    u64 frames = 0;
+    {
+        std::scoped_lock lk{s.ds_mutex};
+        rows.assign(s.ds.begin(), s.ds.end());
+        hist = s.ds_hist;
+        frames = s.ds_frames;
+    }
+    if (rows.empty()) {
+        return;
+    }
+    std::sort(rows.begin(), rows.end(),
+              [](const auto& a, const auto& b) { return a.second.draws > b.second.draws; });
+    std::string out = "vs,ps,draws,frames,draws_per_frame,idx_avg,idx_min,idx_max,indexed,"
+                      "indirect,skipped,first_frame,last_frame\n";
+    u64 total = 0;
+    for (const auto& [key, a] : rows) {
+        total += a.draws;
+        fmt::format_to(std::back_inserter(out), "{:#x},{:#x},{},{},{:.2f},{},{},{},{},{},{},{},{}\n",
+                       key.first, key.second, a.draws, a.frames,
+                       a.frames ? double(a.draws) / double(a.frames) : 0.0,
+                       a.idx_draws ? a.idx_sum / a.idx_draws : 0,
+                       a.idx_draws ? a.idx_min : 0, a.idx_max, a.indexed, a.indirect, a.skipped,
+                       a.first_frame, a.last_frame);
+    }
+    if (std::FILE* f = OpenFile(s.ds_path)) {
+        std::fwrite(out.data(), 1, out.size(), f);
+        std::fclose(f);
+    }
+    if (final) {
+        WriteStamped(s, "pass-draws",
+                     fmt::format("watched pass: {} draws in {} GPU frames, {} shader pairs; index "
+                                 "counts <=6 {}, <=36 {}, <=300 {}, <=3000 {}, <=30000 {}, more "
+                                 "{}, indirect {}",
+                                 total, frames, rows.size(), hist[0], hist[1], hist[2], hist[3],
+                                 hist[4], hist[5], hist[6]));
     }
 }
 
@@ -1204,6 +2293,25 @@ bool Enabled() {
     return S().enabled.load(std::memory_order_relaxed);
 }
 
+void SampleGpuCore() {
+#ifdef _WIN32
+    static std::atomic<bool> first{true};
+    if (first.exchange(false)) {
+        const std::string topo = DetectCoreClasses();
+        GROUP_AFFINITY ga{};
+        GetThreadGroupAffinity(GetCurrentThread(), &ga);
+        SetSessionInfo("gpu thread", fmt::format("priority {}, affinity mask 0x{:x}, {}",
+                                                 GetThreadPriority(GetCurrentThread()),
+                                                 u64(ga.Mask), topo));
+    }
+    const DWORD n = GetCurrentProcessorNumber();
+    if (n < 64) {
+        auto& c = g_core_hist[n];
+        c.store(c.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+    }
+#endif
+}
+
 void SetSessionInfo(std::string key, std::string value) {
     State& s = S();
     if (s.initialized.load(std::memory_order_acquire)) {
@@ -1249,6 +2357,17 @@ void Init() {
             std::fputc('\n', s.frames);
         }
     }
+    if (const char* v = std::getenv("NHLPORT_PASS_STATS"); v && *v && *v != '0') {
+        s.passes = OpenFile(dir / "nhl24_passes.csv"); // nhlport stage 14a
+        if (s.passes) {
+            std::fputs("gpu_frame,draws,skipped,kept_clear,other_draws,kinds,warm,cskipped,"
+                       "unattr_us,kind_us\n",
+                       s.passes);
+        }
+    }
+    if (const char* v = std::getenv("NHLPORT_PASS_DRAWSTATS"); v && *v && *v != '0') {
+        s.ds_path = dir / "nhl24_passdraws.csv"; // nhlport stage 14c (written by DumpDrawStats)
+    }
     s.threads = OpenFile(dir / "nhl24_threads.csv");
     if (s.threads) {
         std::fputs("t_s,tid,name,cpu_pct\n", s.threads);
@@ -1276,6 +2395,7 @@ void Init() {
         "NHLPORT_MIP_MEMO",    "NHLPORT_GPU_INVAL_SMALL", "NHLPORT_META_ERASE",
         "NHLPORT_WRITEDATA_FAULT", "NHLPORT_VTX_KILL",   "NHLPORT_DIAG_FRAMES",
         "NHLPORT_DIAG_INTERVAL",
+        "NHLPORT_DRAW_PROF", "NHLPORT_DRAW_PROF_SUB", "NHLPORT_GPU_PIN", "NHLPORT_VBLANK",
     };
     std::string env_line;
     for (const char* name : env_names) {
@@ -1283,6 +2403,7 @@ void Init() {
             env_line += fmt::format(" {}={}", name, v);
         }
     }
+    WriteLine(s, fmt::format("# power / timer: {}", PowerTimerText()));
     WriteLine(s, fmt::format("# environment overrides:{}", env_line.empty() ? " none" : env_line));
     WriteLine(s, "# frame flags: S stutter (dt > 2.5x median or > 100 ms), C pipeline/shader compile, "
                  "W gpu stall > 2 ms, R scene resolution changed, X >= 20 images created, "
@@ -1348,6 +2469,25 @@ void Shutdown(const char* reason) {
         }
     }
     FlushFrames(s);
+    if (const u64 sk = s.skip_total.load(std::memory_order_relaxed),
+        kept = s.skip_kept_total.load(std::memory_order_relaxed);
+        sk || kept) { // nhlport stage 14b
+        WriteStamped(s, "pass-skip",
+                     fmt::format("{} draws skipped by NHLPORT_SKIP_PASS, {} kept (depth clear)", sk,
+                                 kept));
+    }
+    if (const u64 w = s.warm_total.load(std::memory_order_relaxed)) { // nhlport stage 14c
+        WriteStamped(s, "pass-warm",
+                     fmt::format("{} skip-listed draws drawn normally during warm-up", w));
+    }
+    if (const u64 sk = s.cskip_total.load(std::memory_order_relaxed),
+        kept = s.ckept_total.load(std::memory_order_relaxed);
+        sk || kept) { // nhlport stage 14c
+        WriteStamped(s, "pass-cskip",
+                     fmt::format("{} draws skipped by NHLPORT_SKIP_CPASS, {} kept (clear)", sk,
+                                 kept));
+    }
+    DumpDrawStats(s, true); // nhlport stage 14c
     WriteFinalSummary(s, reason);
     std::unique_lock lk{s.log_mutex, std::defer_lock};
     const bool locked = lk.try_lock_for(std::chrono::seconds(2));
@@ -1365,6 +2505,10 @@ void Shutdown(const char* reason) {
     if (s.threads) {
         std::fclose(s.threads);
         s.threads = nullptr;
+    }
+    if (s.passes) {
+        std::fclose(s.passes);
+        s.passes = nullptr;
     }
 }
 
@@ -1429,7 +2573,20 @@ bool CaptureMatchesDispatch(u64 pgm_hash) {
     return std::find(hashes.begin(), hashes.end(), pgm_hash) != hashes.end();
 }
 
+namespace {
+std::atomic<u32> pass_dump_requests{0}; // nhlport stage 15
+} // namespace
+
+void RequestPassDump() {
+    pass_dump_requests.fetch_add(1, std::memory_order_relaxed);
+}
+
+bool ConsumePassDumpRequest() {
+    return pass_dump_requests.exchange(0, std::memory_order_relaxed) != 0;
+}
+
 void ArmCapture(std::string note) {
+    RequestPassDump(); // nhlport stage 15: F1 also asks the pass inspector for a frame dump
     State& s = S();
     if (!s.enabled.load(std::memory_order_relaxed)) {
         return;
@@ -1476,6 +2633,67 @@ void OnGpuFrameBoundary() {
     s.rp_in_frame = 0;
     s.largest_depth = 0;
     s.largest_any = 0;
+
+    // nhlport stage 14a: one nhl24_passes.csv row per GPU frame, kinds sorted by draws.
+    if (s.passes && (s.pass_kind_count || s.pass_skipped || s.pass_kept_clear || s.pass_warm ||
+                     s.pass_cskipped || s.pass_unattr_ns)) {
+        auto* kinds = s.pass_kinds.data();
+        const u32 n = s.pass_kind_count;
+        std::sort(kinds, kinds + n,
+                  [](const State::PassKind& a, const State::PassKind& b) { return a.draws > b.draws; });
+        u64 total = s.pass_overflow;
+        std::string list;
+        std::string kind_us; // stage 14c: same order as kinds, empty unless NHLPORT_PASS_TIMERS
+        bool any_ns = s.pass_unattr_ns != 0;
+        for (u32 i = 0; i < n; ++i) {
+            any_ns |= kinds[i].ns != 0;
+        }
+        for (u32 i = 0; i < n; ++i) {
+            const auto& k = kinds[i];
+            total += k.draws;
+            const u32 w = u32(k.key >> 40) & 0xffffu, h = u32(k.key >> 24) & 0xffffu;
+            const bool depth = ((k.key >> 8) & 1u) != 0;
+            const u32 nc = u32(k.key & 0xffu);
+            fmt::format_to(std::back_inserter(list), "{}{}x{}{}c{}={}", i ? " " : "", w, h,
+                           depth ? "D" : "-", nc, k.draws);
+            if (any_ns) {
+                fmt::format_to(std::back_inserter(kind_us), "{}{}x{}{}c{}={}", i ? " " : "", w, h,
+                               depth ? "D" : "-", nc, (k.ns + 500) / 1000);
+            }
+            if (k.regs_depth_only) {
+                fmt::format_to(std::back_inserter(list), "r{}", k.regs_depth_only);
+                const u32 rw = u32(k.reg >> 32), rh = u32(k.reg & 0xffffffffu);
+                if (rw != w || rh != h) {
+                    fmt::format_to(std::back_inserter(list), "@{}x{}", rw, rh);
+                }
+            }
+        }
+        std::string row = fmt::format(
+            "{},{},{},{},{},{},{},{},{},{}\n",
+            VideoCore::Perf::gpu_frame.load(std::memory_order_relaxed), total, s.pass_skipped,
+            s.pass_kept_clear, s.pass_overflow, list, s.pass_warm, s.pass_cskipped,
+            any_ns ? fmt::format("{}", (s.pass_unattr_ns + 500) / 1000) : std::string{}, kind_us);
+        {
+            std::scoped_lock lk{s.frame_mutex};
+            s.passes_buf += row;
+        }
+    }
+    s.pass_kind_count = 0;
+    s.pass_overflow = 0;
+    s.pass_skipped = 0;
+    s.pass_kept_clear = 0;
+    s.pass_cur = ~0u;
+    s.pass_unattr_ns = 0;
+    s.pass_warm = 0;
+    s.pass_cskipped = 0;
+    // nhlport stage 14c: rewrite nhl24_passdraws.csv every 1800 GPU frames (crash-safe-ish).
+    if (!s.ds_path.empty()) {
+        const u64 frame = VideoCore::Perf::gpu_frame.load(std::memory_order_relaxed);
+        if (frame - s.ds_last_dump >= 1800) {
+            s.ds_last_dump = frame;
+            DumpDrawStats(s, false);
+        }
+    }
 }
 
 void NoteRenderPass(u32 width, u32 height, bool has_depth) {
@@ -1500,6 +2718,178 @@ void NoteRenderPass(u32 width, u32 height, bool has_depth) {
     }
     if (s.rp_count < s.rp_sizes.size()) {
         s.rp_sizes[s.rp_count++] = packed;
+    }
+}
+
+void NotePassDraw(u32 width, u32 height, bool has_depth, u32 num_color, bool regs_depth_only,
+                  u32 reg_w, u32 reg_h) {
+    State& s = S();
+    s.pass_cur = ~0u;
+    if (!s.passes || !s.enabled.load(std::memory_order_relaxed)) {
+        return;
+    }
+    const u64 key = (u64(std::min<u32>(width, 0xffffu)) << 40) |
+                    (u64(std::min<u32>(height, 0xffffu)) << 24) | (u64(has_depth) << 8) |
+                    u64(std::min<u32>(num_color, 0xffu));
+    State::PassKind* kind = nullptr;
+    for (u32 i = 0; i < s.pass_kind_count; ++i) {
+        if (s.pass_kinds[i].key == key) {
+            kind = &s.pass_kinds[i];
+            break;
+        }
+    }
+    if (!kind) {
+        if (s.pass_kind_count == s.pass_kinds.size()) {
+            ++s.pass_overflow;
+            return;
+        }
+        kind = &s.pass_kinds[s.pass_kind_count++];
+        *kind = {key, 0, 0, 0, 0};
+    }
+    s.pass_cur = u32(kind - s.pass_kinds.data());
+    ++kind->draws;
+    if (regs_depth_only) {
+        if (kind->regs_depth_only++ == 0) {
+            kind->reg = (u64(reg_w) << 32) | reg_h;
+        }
+    }
+    const u64 seen_key = key | (u64(regs_depth_only) << 9);
+    if (std::find(s.pass_seen.begin(), s.pass_seen.end(), seen_key) == s.pass_seen.end() &&
+        s.pass_seen.size() < 256) {
+        s.pass_seen.push_back(seen_key);
+        WriteStamped(s, "pass-kind",
+                     fmt::format("new pass kind {}x{} depth={} colour targets={} (gpu frame {}): "
+                                 "register check {}",
+                                 width, height, has_depth ? "yes" : "no", num_color,
+                                 VideoCore::Perf::gpu_frame.load(std::memory_order_relaxed),
+                                 regs_depth_only
+                                     ? fmt::format("says depth-only, depth regs {}x{} "
+                                                   "(NHLPORT_SKIP_PASS={}x{} would match)",
+                                                   reg_w, reg_h, reg_w, reg_h)
+                                     : std::string{"says colour is written (never skipped)"}));
+    }
+}
+
+void NotePassSkip(u32 reg_w, u32 reg_h, bool skipped) {
+    State& s = S();
+    if (skipped) {
+        s.skip_total.fetch_add(1, std::memory_order_relaxed);
+    } else {
+        s.skip_kept_total.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (!s.enabled.load(std::memory_order_relaxed)) {
+        return;
+    }
+    if (skipped) {
+        ++s.pass_skipped;
+    } else {
+        ++s.pass_kept_clear;
+    }
+    static bool logged = false; // GPU thread only
+    if (!logged) {
+        logged = true;
+        WriteStamped(s, "pass-skip",
+                     fmt::format("first draw skipped/kept by NHLPORT_SKIP_PASS: depth {}x{} "
+                                 "(gpu frame {})",
+                                 reg_w, reg_h,
+                                 VideoCore::Perf::gpu_frame.load(std::memory_order_relaxed)));
+    }
+}
+
+void NotePassWarm(bool colour) {
+    (void)colour;
+    State& s = S();
+    s.warm_total.fetch_add(1, std::memory_order_relaxed);
+    if (s.enabled.load(std::memory_order_relaxed)) {
+        ++s.pass_warm;
+    }
+}
+
+void NoteWarmTarget(u64 address, u32 extent_w, u32 extent_h, u32 reg_w, u32 reg_h, bool colour,
+                    bool done) {
+    State& s = S();
+    if (!s.enabled.load(std::memory_order_relaxed) || s.warm_log_lines >= 256) {
+        return;
+    }
+    ++s.warm_log_lines;
+    WriteStamped(s, "pass-warm",
+                 fmt::format("{} {} target {:#x} image {}x{} (regs {}x{}) at gpu frame {}",
+                             done ? "warm-up done, skipping from now on:" : "new",
+                             colour ? "colour" : "depth", address, extent_w, extent_h, reg_w,
+                             reg_h, VideoCore::Perf::gpu_frame.load(std::memory_order_relaxed)));
+}
+
+void NoteColourSkip(u32 w, u32 h, bool skipped) {
+    State& s = S();
+    (skipped ? s.cskip_total : s.ckept_total).fetch_add(1, std::memory_order_relaxed);
+    if (!s.enabled.load(std::memory_order_relaxed)) {
+        return;
+    }
+    if (skipped) {
+        ++s.pass_cskipped;
+    }
+    static bool logged_skip = false, logged_kept = false; // GPU thread only
+    bool& logged = skipped ? logged_skip : logged_kept;
+    if (!logged) {
+        logged = true;
+        WriteStamped(s, "pass-cskip",
+                     fmt::format("first colour draw {} by NHLPORT_SKIP_CPASS: target {}x{} (gpu "
+                                 "frame {})",
+                                 skipped ? "skipped" : "kept (carries a clear)", w, h,
+                                 VideoCore::Perf::gpu_frame.load(std::memory_order_relaxed)));
+    }
+}
+
+void NotePassDrawDetail(u64 vs_address, u64 ps_address, u32 num_indices, bool indexed,
+                        bool indirect, bool skipped) {
+    State& s = S();
+    if (s.ds_path.empty() || !s.enabled.load(std::memory_order_relaxed)) {
+        return;
+    }
+    const u64 frame = VideoCore::Perf::gpu_frame.load(std::memory_order_relaxed);
+    std::scoped_lock lk{s.ds_mutex};
+    if (s.ds_last_frame != frame) {
+        s.ds_last_frame = frame;
+        ++s.ds_frames;
+    }
+    auto& a = s.ds[{vs_address, ps_address}];
+    if (a.draws++ == 0) {
+        a.first_frame = frame;
+        a.last_frame = ~u64{0};
+    }
+    if (a.last_frame != frame) {
+        a.last_frame = frame;
+        ++a.frames;
+    }
+    a.indexed += indexed ? 1 : 0;
+    a.skipped += skipped ? 1 : 0;
+    if (indirect) {
+        ++a.indirect;
+        ++s.ds_hist[6];
+        return;
+    }
+    a.idx_sum += num_indices;
+    ++a.idx_draws;
+    a.idx_min = std::min(a.idx_min, num_indices);
+    a.idx_max = std::max(a.idx_max, num_indices);
+    const u32 b = num_indices <= 6       ? 0
+                  : num_indices <= 36    ? 1
+                  : num_indices <= 300   ? 2
+                  : num_indices <= 3000  ? 3
+                  : num_indices <= 30000 ? 4
+                                         : 5;
+    ++s.ds_hist[b];
+}
+
+void NotePassTime(u64 ns, bool attributed) {
+    State& s = S();
+    if (!s.passes || !s.enabled.load(std::memory_order_relaxed)) {
+        return;
+    }
+    if (attributed && s.pass_cur < s.pass_kind_count) {
+        s.pass_kinds[s.pass_cur].ns += ns;
+    } else {
+        s.pass_unattr_ns += ns;
     }
 }
 
@@ -1630,6 +3020,12 @@ void SetVramProbe(VramProbe probe) {
     State& s = S();
     std::scoped_lock lk{s.probe_mutex};
     s.vram_probe = std::move(probe);
+}
+
+void SetScanRegionsProbe(ScanRegionsProbe probe) {
+    State& s = S();
+    std::scoped_lock lk{s.probe_mutex};
+    s.scan_probe = std::move(probe);
 }
 
 void SetGuestMemProbe(GuestMemProbe probe) {
@@ -1814,6 +3210,38 @@ void OnFramePresented(double dt_ms, u32 vo_width, u32 vo_height, u32 flip_pendin
                        key_ms[SlotPresent], key_ms[SlotSim], key_ms[SlotRender], key_ms[SlotJobs],
                        pf_delta, d(&Counters::cs_meta_clear), d(&Counters::cs_image_copy),
                        d(&Counters::cs_image_clear), d(&Counters::cs_hle), flags);
+        // nhlport draw-phase profiler columns (ms per frame), inserted before the flags column.
+        {
+            std::string prof_cols;
+            for (u32 i = 0; i < VideoCore::Perf::ProfPhaseCount; ++i) {
+                fmt::format_to(std::back_inserter(prof_cols), "{:.3f},",
+                               double(cur.prof[i] - p.prof[i]) / 1e6);
+            }
+            fmt::format_to(std::back_inserter(prof_cols), "{},{},{},",
+                           d(&Counters::prof_draws), d(&Counters::prof_ind),
+                           d(&Counters::prof_disp));
+            for (u32 i = 0; i < VideoCore::Perf::ProfSubCount; ++i) {
+                fmt::format_to(std::back_inserter(prof_cols), "{:.3f},",
+                               double(cur.sub[i] - p.sub[i]) / 1e6);
+            }
+            fmt::format_to(std::back_inserter(prof_cols), "{},{},",
+                           d(&Counters::stream_n), d(&Counters::stream_bytes) >> 10);
+            // nhlport stage 10a: pipeline sub-timers (ms per frame) + calls + memo hits/misses.
+            for (u32 i = 0; i < VideoCore::Perf::PipeSubCount; ++i) {
+                fmt::format_to(std::back_inserter(prof_cols), "{:.3f},",
+                               double(cur.pipe[i] - p.pipe[i]) / 1e6);
+            }
+            fmt::format_to(std::back_inserter(prof_cols), "{},{},{},", d(&Counters::pipe_calls),
+                           d(&Counters::pipe_hit), d(&Counters::pipe_miss));
+            const size_t flags_at = row.rfind(',') + 1;
+            row.insert(flags_at, prof_cols);
+            // nhlport draw recorder thread: appended after the flags column.
+            row.insert(row.size() - 1,
+                       fmt::format(",{},{},{:.3f},{},{:.3f}", d(&Counters::dt_draws),
+                                   d(&Counters::dt_waits),
+                                   double(d(&Counters::dt_wait_ns)) / 1e6, d(&Counters::dt_full),
+                                   double(d(&Counters::dt_busy_ns)) / 1e6));
+        }
         std::scoped_lock lk{s.frame_mutex};
         s.frames_buf += row;
     }

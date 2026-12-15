@@ -163,7 +163,9 @@ public:
     u32 fault_frames{};             ///< distinct gpu frames with CPU write faults
     bool cp_written{};              ///< filled by WRITE_DATA inside the command stream
     bool streamed{};
+    u32 upload_count{};             ///< nhlport stage 16a: uploads so far (NHLPORT_UPLOAD_PROF)
     u64 streamed_refresh_frame{~u64{0}};
+    bool first_use{true}; ///< nhlport stage 16b: no UpdateImage / RefreshImage has run on it yet
 
     struct {
         u32 texture : 1;

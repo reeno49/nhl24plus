@@ -15,6 +15,7 @@
 #include "core/memory.h"
 #include "core/signals.h"
 #include "video_core/page_manager.h"
+#include "video_core/perf_counters.h" // nhlport stage 11c
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
 
 #ifndef _WIN64
@@ -126,7 +127,14 @@ struct PageManager::Impl {
 
         const auto release_pending = [&] {
             if (range_pages > 0) {
+                namespace P = VideoCore::Perf; // nhlport stage 11c
+                const u64 t_prot = P::sync_walk_active ? P::ProfNow() : 0;
                 Protect(range_begin << PM_PAGE_BITS, range_pages << PM_PAGE_BITS, perms);
+                if (P::sync_walk_active) {
+                    P::ProfAdd(P::bufin[P::BiSyncProt], P::ProfNow() - t_prot);
+                    P::ProfAdd(P::bufin[P::BiSyncProtCalls], 1);
+                    P::ProfAdd(P::bufin[P::BiSyncProtBytes], range_pages << PM_PAGE_BITS);
+                }
                 range_pages = 0;
                 potential_pages = 0;
             }
@@ -201,7 +209,17 @@ struct PageManager::Impl {
 
         const auto release_pending = [&] {
             if (range_pages > 0) {
+                namespace P = VideoCore::Perf; // nhlport stage 11c
+                const u64 t_prot = P::sync_walk_active ? P::ProfNow() : 0;
                 Protect(range_begin << PM_PAGE_BITS, range_pages << PM_PAGE_BITS, perms);
+                if (P::sync_walk_active) {
+                    P::ProfAdd(P::bufin[P::BiSyncProt], P::ProfNow() - t_prot);
+                    P::ProfAdd(P::bufin[P::BiSyncProtCalls], 1);
+                    P::ProfAdd(P::bufin[P::BiSyncProtBytes], range_pages << PM_PAGE_BITS);
+                }
+                if (P::rp_walk_active) { // nhlport stage 11d-0
+                    P::ProfAdd(P::bufin[P::BiRpProtCalls], 1);
+                }
                 range_pages = 0;
                 potential_pages = 0;
             }

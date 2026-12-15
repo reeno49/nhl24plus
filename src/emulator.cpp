@@ -27,6 +27,7 @@
 #include "common/memory_patcher.h"
 #include "common/ntapi.h"
 #include "common/path_util.h"
+#include "common/pgo_dump.h"
 #include "common/polyfill_thread.h"
 #include "common/scm_rev.h"
 #include "common/singleton.h"
@@ -82,6 +83,12 @@ Emulator::Emulator() {
     WSAStartup(versionWanted, &wsaData);
 #endif
     std::at_quick_exit([]() { Common::Singleton<Core::Emulator>::Instance()->Shutdown(); });
+#ifdef NHLPORT_PGO_GEN
+    // Registered last, so it runs before Shutdown.
+    Common::Pgo::Start(
+        (Common::FS::GetUserPath(Common::FS::PathType::LogDir) / "nhl24_pgo.profraw").string().c_str());
+    std::at_quick_exit([]() { Common::Pgo::Write(); });
+#endif
 }
 
 Emulator::~Emulator() {}
@@ -599,10 +606,10 @@ void Emulator::Run(std::filesystem::path file, std::vector<std::string> args,
 
     std::string game_title = fmt::format("{} - {} <{}>", id, title, app_version);
     // nhlport: the port has its own name; the emulator identity stays in the log.
-    LOG_INFO(Loader, "{} (shadPS4 v{} {} {}) running {}", NHLPORT_TITLE, Common::g_version,
+    LOG_INFO(Loader, "{} (shadPS4 v{} {} {}) running {}", NHL24PLUS_FULL_TITLE, Common::g_version,
              Common::g_scm_branch, Common::g_scm_desc, game_title);
     Diag::SetSessionInfo("game", game_title);
-    Diag::SetSessionInfo("port", fmt::format("{} (shadPS4 v{} {} {})", NHLPORT_TITLE,
+    Diag::SetSessionInfo("port", fmt::format("{} (shadPS4 v{} {} {})", NHL24PLUS_FULL_TITLE,
                                              Common::g_version, Common::g_scm_branch,
                                              Common::g_scm_desc));
     Diag::SetGuestMemProbe([] {
@@ -611,8 +618,15 @@ void Emulator::Run(std::filesystem::path file, std::vector<std::string> args,
                                          memory->GetTotalFlexibleSize(),
                                          memory->GetAvailableFlexibleSize()};
     });
+    Diag::SetScanRegionsProbe([] {
+        std::vector<Diag::ScanRegion> out;
+        for (auto& r : Core::Memory::Instance()->NhlMappedRegions()) {
+            out.push_back({r.base, r.size, r.type, std::move(r.name)});
+        }
+        return out;
+    });
     Diag::Init();
-    std::string window_title = NHLPORT_TITLE;
+    std::string window_title = "NHL 24+";
     if (false) {
     std::string remote_url(Common::g_scm_remote_url);
     std::string remote_host = Common::GetRemoteNameFromLink();
@@ -639,11 +653,7 @@ void Emulator::Run(std::filesystem::path file, std::vector<std::string> args,
 
     g_window = window.get();
 
-    if (auto icon = mnt->ReadFile("/app0/sce_sys/icon0.png")) {
-        window->SetIcon(*icon);
-    } else {
-        window->SetIcon({});
-    }
+    window->SetIcon({}); // nhl24plus: always the port's own icon, not the game's
 
     const auto& mount_data_dir = Common::FS::GetUserPath(Common::FS::PathType::GameDataDir);
     mnt->Mount(mount_data_dir, "/data");
@@ -717,7 +727,7 @@ void Emulator::Run(std::filesystem::path file, std::vector<std::string> args,
     // Load the module with the linker.
     if (linker->LoadModule(guest_eboot_path) == -1) {
         LOG_CRITICAL(Loader, "Failed to load game's eboot.bin: {}", guest_eboot_path);
-        std::quick_exit(0);
+        std::quick_exit(101);
     }
 
 #ifdef ENABLE_DISCORD_RPC

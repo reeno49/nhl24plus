@@ -24,6 +24,7 @@ static constexpr auto AllGraphicsStageBits =
 class Instance;
 class Scheduler;
 class DescriptorHeap;
+struct RecordedDraw;
 
 class Pipeline {
 public:
@@ -59,6 +60,10 @@ public:
 
     using DescriptorWrites = std::vector<vk::WriteDescriptorSet>;
     void BindResources(DescriptorWrites& set_writes, const Shader::PushData& push_data) const;
+    /// nhlport draw thread: what BindResources would record, copied into the draw for the
+    /// recorder. A descriptor heap set is allocated and written here (GPU thread).
+    void FillDrawBinds(DescriptorWrites& set_writes, const Shader::PushData& push_data,
+                       RecordedDraw& draw) const;
 
 protected:
     [[nodiscard]] std::string GetDebugString() const;

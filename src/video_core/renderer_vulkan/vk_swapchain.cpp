@@ -221,6 +221,7 @@ void Swapchain::FindPresentMode() {
                     vk::to_string(present_mode), vk::to_string(fallback));
         present_mode = fallback;
     }
+    Diag::SetSessionInfo("present mode", vk::to_string(present_mode));
 }
 
 void Swapchain::SetSurfaceProperties() {

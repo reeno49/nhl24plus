@@ -16,7 +16,9 @@ param(
     [string[]]$Targets = @(),
     # Add CodeView debug info (/Z7 + /DEBUG) to the Release build so crashes and freezes can be
     # symbolized with lldb / llvm-symbolizer; clang's codegen does not change, only a PDB appears.
-    [switch]$DebugInfo
+    [switch]$DebugInfo,
+    # Profile-guided optimization: GEN = recording build, or the path of a .profdata file.
+    [string]$Pgo = ''
 )
 $ErrorActionPreference = 'Stop'
 
@@ -72,6 +74,7 @@ if ($DebugInfo) {
     -DENABLE_DISCORD_RPC=OFF `
     -DENABLE_UPDATER=OFF `
     -DHAVE_ENDIAN_H=0 `
+    "-DNHLPORT_PGO=$($Pgo -replace '\\', '/')" `
     @extra
 # HAVE_ENDIAN_H=0: LLVM 23 ships lib/clang/23/include/endian.h, which makes libressl's
 # check_include_files(endian.h) succeed on Windows and skip its winsock-based byte-order shim

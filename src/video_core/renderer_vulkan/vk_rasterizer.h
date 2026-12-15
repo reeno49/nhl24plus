@@ -7,9 +7,17 @@
 #include "common/shared_first_mutex.h"
 #include "video_core/buffer_cache/buffer_cache.h"
 #include "video_core/page_manager.h"
+#include "video_core/perf_counters.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/texture_cache/texture_cache.h"
+
+#include <memory>
+
+namespace Vulkan::PassInspect {
+struct State; // nhlport stage 15 pass inspector (pass_inspector.h)
+struct PassRec;
+} // namespace Vulkan::PassInspect
 
 namespace AmdGpu {
 struct Liverpool;
@@ -85,6 +93,7 @@ public:
     void Finish();
     void OnSubmit();
     void OnFence();
+
     PipelineCache& GetPipelineCache() {
         return pipeline_cache;
     }
@@ -113,7 +122,8 @@ private:
     /// shader reads (see TextureCache::MarkMetaShaderRead).
     vk::ClearValue ColorClearValue(const AmdGpu::ColorBuffer& col_buf) const;
 
-    void UpdateDynamicState(const GraphicsPipeline* pipeline, bool is_indexed) const;
+    void UpdateDynamicState(const GraphicsPipeline* pipeline, bool is_indexed,
+                            RecordedDraw* rec = nullptr) const;
     void UpdateViewportScissorState() const;
     void UpdateDepthStencilState() const;
     void UpdatePrimitiveState(bool is_indexed) const;
@@ -121,14 +131,48 @@ private:
     void UpdateColorBlendingState(const GraphicsPipeline* pipeline) const;
 
     bool FilterDraw();
+    /// nhlport stage 14: true when the bound targets are depth-only (no colour target written)
+    /// per the registers; reg_w/reg_h get the depth buffer size from the registers.
+    bool RegsDepthOnly(u32& reg_w, u32& reg_h) const;
+    /// nhlport stage 14b: NHLPORT_SKIP_PASS - drop draws into depth-only passes of listed sizes
+    /// (w/h = depth buffer size from RegsDepthOnly).
+    bool SkipPassDraw(u32 w, u32 h);
+    /// nhlport stage 14c: one gate for every pass switch (depth-only skip + warm-up, colour pass
+    /// skip, per-draw stats). True = drop this draw.
+    bool PassGate(bool is_indexed, bool indirect);
+    /// nhlport stage 14c: NHLPORT_SKIP_CPASS - drop draws whose written colour targets all have
+    /// a listed size (draws carrying a colour/depth clear are kept).
+    bool SkipColourPassDraw();
+    /// nhlport stage 14c: NHLPORT_SKIP_WARMUP - true while the target (address + extent hint)
+    /// has been drawn normally in fewer than skip_warmup GPU frames.
+    bool WarmingUp(u64 address, u32 extent, u32 reg_w, u32 reg_h, bool colour);
+
+    /// nhlport stage 15 pass inspector (NHLPORT_PASS_INSPECT=1; everything below is a no-op
+    /// when it is off). GPU thread only.
+    /// Draw: after PrepareRenderState, before BindResources (targets known, nothing bound yet).
+    void InspectBeginDraw(const GraphicsPipeline* pipeline);
+    /// Dispatch: at the top of BindResources (after the fast paths).
+    void InspectBeginCompute();
+    /// BindTextures: an image the current draw/dispatch samples (written = storage write).
+    void InspectImage(VideoCore::ImageId image_id, bool written);
+    /// PassGate: the live toggle-file rules. True = drop the draw.
+    bool InspectRuleSkip(bool depth_only, u32 reg_w, u32 reg_h);
+    void InspectNewFrame(u64 frame);
+    void InspectClosePass();
+    void InspectCheckFiles(bool force);
+    void InspectDumpPass(const PassInspect::PassRec& pass);
+    void InspectWriteFrame(std::vector<PassInspect::PassRec>& passes, u64 frame,
+                           const std::vector<PassInspect::PassRec>& next);
 
     void BindBuffers(const Shader::Info& stage, Shader::Backend::Bindings& binding,
                      Shader::PushData& push_data);
     void BindTextures(const Shader::Info& stage, Shader::Backend::Bindings& binding);
     bool BindResources(const Pipeline* pipeline);
 
-    void BindVertexBuffers(const GraphicsPipeline* pipeline);
-    void BindIndexBuffer(u32 index_offset = 0);
+    void BindVertexBuffers(const GraphicsPipeline* pipeline, RecordedDraw* rec = nullptr);
+    void BindIndexBuffer(u32 index_offset = 0, RecordedDraw* rec = nullptr);
+    void DrawRecorded(const GraphicsPipeline* pipeline, const RenderState& state, bool is_indexed,
+                      u32 index_offset, VideoCore::Perf::ProfLap& prof);
 
     void LogDrawTrace(const char* kind, const void* pipeline, const Shader::Info* cs_info = nullptr);
     void DumpBoundImages();
@@ -187,6 +231,40 @@ private:
 
     bool attachment_feedback_loop{};
     bool needs_barrier{};
+    bool prof_in_draw{}; ///< nhlport draw profiler: BindResources called from Draw
+    /// nhlport stage 14: per-pass draw counters (NHLPORT_PASS_STATS=1) and the skip list
+    /// (NHLPORT_SKIP_PASS=WxH[,WxH...], depth buffer sizes as the registers give them).
+    bool pass_stats{};
+    u32 skip_pass_count{};
+    std::array<u64, 8> skip_pass_sizes{}; ///< (w << 32) | h
+    /// NHLPORT_SKIP_PASS_ALL=1 also drops the draws that carry the pass's depth clear (default
+    /// keeps them so the skipped target still gets cleared instead of holding stale depth).
+    bool skip_pass_all{};
+    /// nhlport stage 14c (all default off):
+    /// NHLPORT_SKIP_WARMUP=N: a skip-listed target is drawn normally in its first N GPU frames.
+    u32 skip_warmup{};
+    struct WarmTarget {
+        u64 address;
+        u32 extent;      ///< CbDbExtent raw (image size hint), tells dyn-res images apart
+        u32 drawn_frames;
+        u64 last_frame;
+    };
+    std::array<WarmTarget, 64> warm_targets{};
+    u32 warm_count{};
+    bool warm_full_logged{};
+    /// NHLPORT_PASS_DRAWSTATS=WxH: per-draw stats (shaders, index counts) for depth-only passes
+    /// with this depth register size -> nhl24_passdraws.csv.
+    u64 drawstats_size{}; ///< (w << 32) | h
+    /// NHLPORT_PASS_TIMERS=1 (needs NHLPORT_PASS_STATS=1): GPU-thread time per pass kind.
+    bool pass_timers{};
+    bool draw_thread{}; // nhlport: NHLPORT_DRAW_THREAD=1
+    bool pass_noted{}; ///< BeginRendering reported this draw's pass kind (timer attribution)
+    /// NHLPORT_SKIP_CPASS=WxH[,WxH...]: colour pass sizes to drop.
+    u32 skip_cpass_count{};
+    std::array<u64, 8> skip_cpass_sizes{}; ///< (w << 32) | h
+    /// nhlport stage 15: pass inspector state (null = off) and whether toggle rules are live.
+    std::unique_ptr<PassInspect::State> inspect;
+    bool inspect_rules{};
 };
 
 } // namespace Vulkan

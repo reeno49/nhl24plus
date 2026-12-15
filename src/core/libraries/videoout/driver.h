@@ -7,6 +7,7 @@
 #include "common/polyfill_thread.h"
 #include "core/libraries/videoout/video_out.h"
 
+#include <chrono>
 #include <condition_variable>
 #include <mutex>
 #include <queue>
@@ -50,9 +51,10 @@ struct VideoOutPort {
         return address >= start && address <= end;
     }
 
-    void WaitVoLabel(auto&& pred) {
+    /// Sleeps until pred holds or the time is up. Returns pred's value.
+    bool WaitVoLabelFor(std::chrono::microseconds timeout, auto&& pred) {
         std::unique_lock lk{vo_mutex};
-        vo_cv.wait(lk, pred);
+        return vo_cv.wait_for(lk, timeout, pred);
     }
 
     void SignalVoLabel() {
