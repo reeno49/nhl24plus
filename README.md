@@ -1,5 +1,7 @@
 # NHL 24+
 
+NHL 24+ is a Windows PC version of NHL 24 (PS4), running the game through a customized shadPS4-based emulator, with its own launcher, roster patch and performance fixes.
+
 Play NHL 24 (PS4) on Windows PC, using a custom launcher and optional roster + CBA patches.
 
 **Early beta (v0.1).** Expect rough edges, and please report them.
