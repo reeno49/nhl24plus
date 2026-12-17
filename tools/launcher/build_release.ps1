@@ -28,7 +28,9 @@ Copy-Item (Join-Path $root 'LICENSE') $stage
 Copy-Item (Join-Path $here 'PACKAGE_README.txt') (Join-Path $stage 'README.txt')
 $build = (Get-Item (Join-Path $here 'launcher.exe')).LastWriteTime.ToString('yyyy.MM.dd.HHmm')
 Add-Content (Join-Path $stage 'README.txt') ("`r`nBuild: " + $build)
-"nhl24plus v0.1-beta (build $build)" | Set-Content (Join-Path $stage 'VERSION.txt') -Encoding ascii
+$version = [regex]::Match((Get-Content (Join-Path $here 'NHL24Launcher.cs') -Raw), 'AppTitle = "([^"]+)"').Groups[1].Value
+if (-not $version) { throw 'AppTitle not found in NHL24Launcher.cs.' }
+"$version (build $build)" | Set-Content (Join-Path $stage 'VERSION.txt') -Encoding ascii
 Copy-Item (Join-Path $here 'payload') $stage -Recurse
 Copy-Item (Join-Path $here 'ship\user') $stage -Recurse
 
