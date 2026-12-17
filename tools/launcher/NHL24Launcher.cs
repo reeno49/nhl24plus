@@ -24,7 +24,7 @@ class Launcher : Form
     const string AppTitle = "nhl24plus v0.1-beta";
     // Options (launcher_settings.txt). Keys of removed options are ignored on load and never written.
     bool unlocked = true, diag = true;
-    bool skipFill = true; // "Reduce stutter"
+    bool skipFill; // "Reduce stutter": off by default, it can leave new render targets empty where the game expects old contents
     bool lockRes = true; // on by default, also for settings files without the key
 
     [STAThread]
@@ -49,6 +49,7 @@ class Launcher : Form
     Launcher()
     {
         Text = AppTitle;
+        Log("Launcher start: " + AppTitle + " (launcher build " + BuildId() + ")");
         try { Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
         ClientSize = new System.Drawing.Size(460, 318);
         FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -1208,8 +1209,8 @@ class Launcher : Form
     void SaveDiagnostics()
     {
         if (gameDir == null) return;
-        if (MessageBox.Show(this, "The diagnostics zip holds logs and crash files. They can include your Windows user name, folder names and PC details, so only send it to someone you trust and don't post it publicly.\n\nContinue?",
-            AppTitle, MessageBoxButtons.OKCancel, MessageBoxIcon.Information) != DialogResult.OK) return;
+        string note, mode;
+        if (!ReportDialog(out note, out mode)) return;
         string dest;
         using (var dlg = new SaveFileDialog
         {
@@ -1222,6 +1223,18 @@ class Launcher : Form
             if (dlg.ShowDialog(this) != DialogResult.OK) return;
             dest = dlg.FileName;
         }
+        try
+        {
+            BuildReport(dest, note, mode);
+            Log("Diagnostics saved: " + dest);
+            MessageBox.Show(this, "Diagnostics saved:\n" + dest + "\n\nYour users.json (which can hold account details) is not included.");
+            Process.Start("explorer.exe", "/select,\"" + dest + "\"");
+        }
+        catch (Exception ex) { MessageBox.Show("Could not save diagnostics: " + ex.Message); }
+    }
+
+    void BuildReport(string dest, string note, string mode)
+    {
         string tmp = Path.Combine(Path.GetTempPath(), "nhl24plus_diag_" + Guid.NewGuid().ToString("N"));
         try
         {
@@ -1235,7 +1248,15 @@ class Launcher : Form
             string logDir = Path.Combine(UserDir(), "log");
             if (Directory.Exists(logDir))
                 foreach (var file in Directory.GetFiles(logDir))
-                    if (new FileInfo(file).Length < 200L * 1024 * 1024) grab(file, "log_" + Path.GetFileName(file));
+                {
+                    string ext = Path.GetExtension(file).ToLowerInvariant();
+                    if (ext == ".txt" || ext == ".log")
+                    {
+                        try { HeadTail(file, Path.Combine(tmp, "log_" + Path.GetFileName(file)), 200, 3000); }
+                        catch (Exception ex) { missing.Add("log_" + Path.GetFileName(file) + " (" + ex.Message + ")"); }
+                    }
+                    else if (new FileInfo(file).Length < 200L * 1024 * 1024) grab(file, "log_" + Path.GetFileName(file));
+                }
             grab(Path.Combine(UserDir(), "config.json"), "config.json");
             grab(Path.Combine(UserDir(), "game_path.txt"), "game_path.txt");
             grab(Path.Combine(UserDir(), "patches", "nhl24.xml"), "nhl24.xml");
@@ -1243,7 +1264,8 @@ class Launcher : Form
             grab(LogPath(), "launcher.log");
             grab(LogPath() + ".old", "launcher.log.old");
 
-            var info = new List<string>();
+            var info = ReportHeader();
+            info.Add("");
             info.Add("Version: " + AppTitle);
             info.Add("Launcher build: " + BuildId());
             info.Add("Launcher path: " + Application.ExecutablePath);
@@ -1271,15 +1293,202 @@ class Launcher : Form
             info.Add("Created: " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
             if (missing.Count > 0) info.Add("Not found: " + string.Join(", ", missing.ToArray()));
             File.WriteAllLines(Path.Combine(tmp, "info.txt"), info.ToArray());
+            File.WriteAllLines(Path.Combine(tmp, "user-note.txt"), new[] { "Game mode: " + mode, "What happened:", note.Length > 0 ? note : "(left empty)" });
 
             if (File.Exists(dest)) File.Delete(dest);
             System.IO.Compression.ZipFile.CreateFromDirectory(tmp, dest);
-            Log("Diagnostics saved: " + dest);
-            MessageBox.Show(this, "Diagnostics saved:\n" + dest + "\n\nYour users.json (which can hold account details) is not included.");
-            Process.Start("explorer.exe", "/select,\"" + dest + "\"");
         }
-        catch (Exception ex) { MessageBox.Show("Could not save diagnostics: " + ex.Message); }
         finally { try { Directory.Delete(tmp, true); } catch { } }
+    }
+
+    bool ReportDialog(out string note, out string mode)
+    {
+        var f = new Form
+        {
+            Text = "Save diagnostics zip", FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
+            StartPosition = FormStartPosition.CenterParent, Font = new System.Drawing.Font("Segoe UI", 9.5f), ClientSize = new System.Drawing.Size(440, 318)
+        };
+        f.Controls.Add(new Label
+        {
+            Text = "The zip holds logs and crash files. They can include your Windows user name, folder names and PC details, so only send it to someone you trust and don't post it publicly.",
+            Left = 12, Top = 10, Width = 416, Height = 54
+        });
+        f.Controls.Add(new Label { Text = "Game mode:", Left = 12, Top = 72, Width = 90 });
+        var modeBox = new ComboBox { Left = 104, Top = 68, Width = 160, DropDownStyle = ComboBoxStyle.DropDownList };
+        modeBox.Items.AddRange(new object[] { "Play Now", "Franchise", "Other" });
+        modeBox.SelectedIndex = 0;
+        f.Controls.Add(modeBox);
+        f.Controls.Add(new Label { Text = "What happened? (optional)", Left = 12, Top = 104, Width = 416 });
+        var text = new TextBox { Left = 12, Top = 126, Width = 416, Height = 140, Multiline = true, ScrollBars = ScrollBars.Vertical, AcceptsReturn = true };
+        f.Controls.Add(text);
+        var ok = new Button { Text = "Save...", Left = 252, Top = 280, Width = 84, DialogResult = DialogResult.OK };
+        var cancel = new Button { Text = "Cancel", Left = 344, Top = 280, Width = 84, DialogResult = DialogResult.Cancel };
+        f.Controls.Add(ok);
+        f.Controls.Add(cancel);
+        f.AcceptButton = ok;
+        f.CancelButton = cancel;
+        bool go = f.ShowDialog(this) == DialogResult.OK;
+        note = text.Text.Trim();
+        mode = (string)modeBox.SelectedItem;
+        return go;
+    }
+
+    static void HeadTail(string src, string dst, int head, int tail)
+    {
+        var first = new List<string>();
+        var last = new Queue<string>();
+        long total = 0;
+        using (var fs = new FileStream(src, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        using (var r = new StreamReader(fs))
+        {
+            string line;
+            while ((line = r.ReadLine()) != null)
+            {
+                total++;
+                if (first.Count < head) { first.Add(line); continue; }
+                last.Enqueue(line);
+                if (last.Count > tail) last.Dequeue();
+            }
+        }
+        using (var w = new StreamWriter(dst))
+        {
+            foreach (var l in first) w.WriteLine(l);
+            long skipped = total - first.Count - last.Count;
+            if (skipped > 0) w.WriteLine("[... omitted " + skipped + " lines ...]");
+            foreach (var l in last) w.WriteLine(l);
+        }
+    }
+
+    static List<Dictionary<string, string>> WmiRows(string query)
+    {
+        var rows = new List<Dictionary<string, string>>();
+        using (var s = new System.Management.ManagementObjectSearcher(query))
+            foreach (System.Management.ManagementObject o in s.Get())
+            {
+                var row = new Dictionary<string, string>();
+                foreach (var p in o.Properties) row[p.Name] = p.Value == null ? "" : p.Value.ToString().Trim();
+                rows.Add(row);
+            }
+        return rows;
+    }
+
+    static string WmiDate(string v)
+    {
+        return v.Length >= 8 ? v.Substring(0, 4) + "-" + v.Substring(4, 2) + "-" + v.Substring(6, 2) : v;
+    }
+
+    [DllImport("xinput1_4.dll")] static extern int XInputGetState(int index, byte[] state);
+
+    static string Controllers()
+    {
+        int xinput = 0;
+        try { for (int i = 0; i < 4; i++) if (XInputGetState(i, new byte[16]) == 0) xinput++; } catch { }
+        var names = new List<string>();
+        try
+        {
+            foreach (var r in WmiRows("SELECT Name, PNPClass FROM Win32_PnPEntity WHERE Status='OK'"))
+            {
+                string n = r["Name"], low = n.ToLowerInvariant(), cls = r["PNPClass"];
+                if (cls == "XnaComposite" || cls == "XboxComposite" || low.Contains("game controller") || low.Contains("gamepad") ||
+                    low.Contains("joystick") || low.Contains("wireless controller") || low.Contains("dualsense") || low.Contains("xbox"))
+                    if (!names.Contains(n)) names.Add(n);
+            }
+        }
+        catch (Exception ex) { names.Add("(device list failed: " + ex.Message + ")"); }
+        return "XInput slots connected " + xinput + "; devices " + names.Count + (names.Count > 0 ? " (" + string.Join(", ", names.ToArray()) + ")" : "");
+    }
+
+    string LaunchOptions()
+    {
+        var o = "display=" + displayMode + " unlocked=" + unlocked + " diag=" + diag + " skipfill=" + skipFill + " lockres=" + lockRes;
+        try
+        {
+            string ts = Path.Combine(Root(), "test_settings.txt");
+            if (File.Exists(ts))
+                foreach (var line in File.ReadAllLines(ts))
+                {
+                    var t = line.Trim();
+                    if (t.Length > 0 && t[0] != '#' && t.Contains("=")) o += " override:" + t;
+                }
+        }
+        catch { }
+        return o;
+    }
+
+    static string FileHash(string path)
+    {
+        using (var sha = System.Security.Cryptography.SHA256.Create())
+        using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            return BitConverter.ToString(sha.ComputeHash(fs)).Replace("-", "").Substring(0, 12);
+    }
+
+    string EmulatorBuild()
+    {
+        var parts = new List<string>();
+        string log = Path.Combine(UserDir(), "log", "shad_log.txt");
+        try
+        {
+            if (File.Exists(log))
+                using (var fs = new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (var r = new StreamReader(fs))
+                {
+                    string line;
+                    for (int i = 0; i < 400 && (line = r.ReadLine()) != null; i++)
+                        foreach (var key in new[] { "Starting shadps4 emulator", "Revision ", "Branch ", "Description " })
+                        {
+                            int at = line.IndexOf(key);
+                            if (at >= 0) parts.Add(line.Substring(at).Trim());
+                        }
+                }
+        }
+        catch { }
+        string exe = Path.Combine(gameDir, "nhl24.exe");
+        try { if (File.Exists(exe)) parts.Add("nhl24.exe sha256 " + FileHash(exe) + ", " + File.GetLastWriteTime(exe).ToString("yyyy-MM-dd HH:mm")); } catch { }
+        return parts.Count == 0 ? "unknown (no game log yet)" : string.Join("; ", parts.ToArray());
+    }
+
+    string RosterVersion()
+    {
+        try
+        {
+            string r = RosterDir();
+            if (r == null || !File.Exists(Path.Combine(r, "DATA"))) return "no custom roster installed";
+            string data = Path.Combine(r, "DATA");
+            string h = FileHash(data);
+            string pkg = Path.Combine(PayloadDir(), "roster", "DATA");
+            string match = File.Exists(pkg) ? (FileHash(pkg) == h ? " (matches the packaged roster)" : " (differs from the packaged roster)") : "";
+            return "DATA sha256 " + h + ", " + File.GetLastWriteTime(data).ToString("yyyy-MM-dd HH:mm") + match + ", active=" + !File.Exists(PendingFile());
+        }
+        catch (Exception ex) { return "unknown (" + ex.Message + ")"; }
+    }
+
+    List<string> ReportHeader()
+    {
+        var h = new List<string>();
+        h.Add("===== NHL 24+ report =====");
+        h.Add("Launcher: " + AppTitle + " (build " + BuildId() + ")");
+        h.Add("Emulator: " + EmulatorBuild());
+        h.Add("Roster: " + RosterVersion());
+        try
+        {
+            foreach (var r in WmiRows("SELECT Caption, Version, BuildNumber, OSArchitecture FROM Win32_OperatingSystem"))
+            {
+                string dv = "";
+                try { dv = Convert.ToString(Microsoft.Win32.Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion", "DisplayVersion", "")); } catch { }
+                h.Add("Windows: " + r["Caption"] + " " + dv + " (" + r["Version"] + ", " + r["OSArchitecture"] + ")");
+            }
+        }
+        catch (Exception ex) { h.Add("Windows: " + Environment.OSVersion + " (WMI failed: " + ex.Message + ")"); }
+        try { foreach (var r in WmiRows("SELECT Name, NumberOfCores, NumberOfLogicalProcessors FROM Win32_Processor")) h.Add("CPU: " + r["Name"] + " (" + r["NumberOfCores"] + " cores, " + r["NumberOfLogicalProcessors"] + " threads)"); }
+        catch (Exception ex) { h.Add("CPU: " + Environment.ProcessorCount + " threads (WMI failed: " + ex.Message + ")"); }
+        try { foreach (var r in WmiRows("SELECT TotalPhysicalMemory FROM Win32_ComputerSystem")) h.Add("RAM: " + Math.Round(double.Parse(r["TotalPhysicalMemory"]) / (1024.0 * 1024 * 1024), 1) + " GB"); }
+        catch (Exception ex) { h.Add("RAM: unknown (" + ex.Message + ")"); }
+        try { foreach (var r in WmiRows("SELECT Name, DriverVersion, DriverDate FROM Win32_VideoController")) h.Add("GPU: " + r["Name"] + ", driver " + r["DriverVersion"] + " (" + WmiDate(r["DriverDate"]) + ")"); }
+        catch (Exception ex) { h.Add("GPU: unknown (" + ex.Message + ")"); }
+        h.Add("Controllers now: " + Controllers());
+        h.Add("Launch options: " + LaunchOptions());
+        h.Add("==========================");
+        return h;
     }
 
     void ClearShaderCache()
@@ -1542,7 +1751,8 @@ class Launcher : Form
         if (File.Exists(PendingFile()) && ActivateRoster(null) == "active") File.Delete(PendingFile());
         Hide();
         ShowSplash();
-        Log("Play: display=" + displayMode + " unlocked=" + unlocked + " diag=" + diag + " skipfill=" + skipFill + " lockres=" + lockRes);
+        Log("Play: " + LaunchOptions());
+        new Thread(() => Log("Controllers: " + Controllers())) { IsBackground = true }.Start();
         try
         {
             var game = Process.Start(psi);

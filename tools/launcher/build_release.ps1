@@ -12,7 +12,7 @@ if (Get-Process -Name launcher -ErrorAction SilentlyContinue) { throw 'Close lau
 
 Push-Location $here
 & $csc /nologo /target:winexe /win32icon:NHL24Launcher.ico /resource:bg.jpg,bg.jpg /out:launcher.exe `
-    /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Core.dll /r:System.Web.Extensions.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll NHL24Launcher.cs
+    /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Core.dll /r:System.Web.Extensions.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:System.Management.dll NHL24Launcher.cs
 if ($LASTEXITCODE -ne 0) { Pop-Location; throw 'Launcher build failed.' }
 Pop-Location
 
