@@ -1,0 +1,27 @@
+# Cheap checks only. The release exe is a local PGO build that CI cannot reproduce, so CI does not build the emulator.
+name: Checks
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+jobs:
+  checks:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version places match VERSION
+        shell: pwsh
+        run: ./tools/set_version.ps1
+      - name: recomplauncher.json matches the RecompLauncher schema
+        shell: pwsh
+        run: |
+          pip install jsonschema
+          Invoke-WebRequest https://recomplauncher.com/schema/recomplauncher.json -OutFile schema.json
+          @'
+          import json,sys,jsonschema
+          s=json.load(open('schema.json',encoding='utf-8')); d=json.load(open('recomplauncher.json',encoding='utf-8'))
+          errs=list(jsonschema.Draft202012Validator(s).iter_errors(d))
+          for e in errs: print(list(e.path),e.message)
+          sys.exit(1 if errs else 0)
+          '@ | Set-Content v.py -Encoding utf8
+          python v.py

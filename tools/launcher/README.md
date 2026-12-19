@@ -1,3 +1,5 @@
+> **Legacy.** This is the old custom launcher, used only by the v0.1 builds. NHL 24+ v0.2.0-beta and later install through RecompLauncher (see the repo README). Kept for reference.
+
 # NHL 24+ launcher
 
 WinForms launcher/installer for the NHL 24 port. Single C# file, built with the .NET Framework compiler

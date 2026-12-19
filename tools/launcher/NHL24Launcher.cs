@@ -21,7 +21,7 @@ class Launcher : Form
     Button play, install, browse, useExisting;
     LinkLabel discord;
     System.Drawing.Image bg;
-    const string AppTitle = "nhl24plus v0.1.2-beta";
+    const string AppTitle = "nhl24plus v0.2.0-beta";
     // Options (launcher_settings.txt). Keys of removed options are ignored on load and never written.
     bool unlocked = true, diag = true;
     bool skipFill = true; // "Reduce stutter": on by default (back on 2026-12-17), also for settings files without the key; can leave new render targets empty where the game expects old contents

@@ -1,69 +1,106 @@
 # NHL 24+
 
-NHL 24+ is a Windows PC version of NHL 24 (PS4), running the game through a customized shadPS4-based emulator, with its own launcher, roster patch and performance fixes.
+![Version](https://img.shields.io/github/v/release/reeno49/nhl24plus?include_prereleases&label=version)
 
-Play NHL 24 (PS4) on Windows PC, using a custom launcher and optional roster + CBA patches.
+Play **NHL 24 (PS4) on a Windows PC**. NHL 24+ runs the game through a customized shadPS4-based emulator and installs through [RecompLauncher](https://recomplauncher.com).
 
-**Early beta (v0.1).** Expect rough edges, and please report them.
+**Early beta.** Expect rough edges, and please report them.
 
-## Features
+**No game files are included, and we can't help you find them.** You need your own copy of NHL 24.
 
-- Installs the game from your own package files
-- Updated roster, contracts and salary cap, with backup and restore
-- Resolution lock for smoother replays and intros
-- Display options, save export and import, and a diagnostics zip for bug reports
+## What you get
+
+- Easy install from your own NHL 24 file (or a folder you already extracted)
+- Two ways to play, one install: **Stock** (the game as it is) or **NHL24+** (updated roster, contracts and salary cap). Each keeps its own saves.
+- Smooth play: unlocked frame rate, shader cache, fixes for freezes in replays
+- A simple Settings page in RecompLauncher
+- Bug reports that are easy to send
 
 ## Requirements
 
 - Windows 10 or 11 (64-bit)
-- A GPU with Vulkan 1.3 and current drivers
+- A graphics card with Vulkan 1.3 and current drivers
 - 8 GB of RAM (16 GB recommended)
 - About 40 GB of free space
-- Your own NHL 24 base game package (v1.00, CUSA37933 or CUSA37934). Our patches don't support 1.60 yet, so don't worry about those.
+- Your own NHL 24 base game, version 1.00 (CUSA37933 or CUSA37934)
 
-**No game files are included, and we can't help you find them.**
+## Install (with RecompLauncher)
 
-## Install
-
-1. Download `NHL24Plus.zip` from [Releases](../../releases).
-2. Extract the whole zip into a new, empty folder you can write to (not Program Files).
-3. Run `launcher.exe` and click **Install game**. Already have the game extracted? Click **Use existing game files** instead and pick its `eboot.bin`. A `game_files` folder next to `launcher.exe` is used automatically.
-4. Optional: click **Install roster + CBA patch**.
+1. Open RecompLauncher and find **NHL 24+**.
+2. Click **Easy Setup**.
+3. Pick your game: the base **.pkg** file, or a folder you already extracted. A .pkg is unpacked for you (this takes several minutes). A folder is used where it is, so don't move it later.
+4. Optional: pick the **1.60 update** .pkg. See "Game version" below. Most people should leave this empty.
 5. Press **Play**.
+
+Don't see a dialog or a button? Update RecompLauncher first.
+
+## Settings
+
+Open the game's Settings in RecompLauncher. The main ones:
+
+- **Edition**: Stock or NHL24+ (Stock is the default)
+- **Display mode**, **Window size**, **V-Sync**
+- **Unlocked frame rate**: on by default (turn it off for a steady 60)
+- **Language**, **Volume**, **Confirm button** (X or Circle)
+- **Shader cache**: on by default. Fewer stutters after the first runs.
+- **Lock resolution in replays and intros**: on by default
+- **Reduce stutter**: on by default. If the game sticks at the opening faceoff, turn it off.
+- **Advanced** (collapsed): sharpening, FSR, graphics card, trophy popups, and more
+
+The defaults are meant to work for most PCs. If you are unsure, leave them.
+
+## Stock and NHL24+
+
+- **Stock** is the original game.
+- **NHL24+** adds the updated roster, contracts and salary cap (Franchise starts with a 104M cap).
+- Switch any time in Settings. Your saves for each edition are kept apart, and nothing is deleted.
+- **First start of NHL24+** with a brand-new profile: the game must finish its first-time screens before it can load the roster. A box asks you to **Restart game** (recommended) or **I'll pick it myself**. Two nhl24.exe entries in Task Manager during that start are normal.
+
+## Game version 1.00 and 1.60
+
+- The game works on **1.00** (recommended). Set it up with no update.
+- You can add the optional **1.60 update** .pkg in Easy Setup. It plays as **Stock only**: the NHL24+ roster and cap rules don't work with 1.60 yet, so that edition is off.
+- Your saves are copied to `user\save_backups` before the version changes.
+- To go back to 1.00, run Easy Setup again with the update left empty.
+
+## Saves and backups
+
+- Saves live in `user\home` (Stock) and `user\home_nhl24plus` (NHL24+) inside the install folder.
+- RecompLauncher's save backups and cloud saves cover both. Restoring a backup brings **both** editions back to that moment.
+- Before a new Franchise in NHL24+, you can delete old Franchise saves if the game acts strangely.
 
 ## Known issues
 
 - The game still uses the original calendar and schedule.
-- "Sign in required" and EA server popups appear because the game is offline.
+- "Sign in required" and EA server popups appear because the game is offline. Press OK.
 - Some stutter in the first minutes while shaders compile.
-- Stuck at the opening faceoff: turn **Reduce stutter** off in Options, then start the game again.
-- After an update, the first start can sit on "Loading..." for several minutes. Let it finish.
+- **Stuck at the opening faceoff:** turn **Reduce stutter** off and start again.
+- With the 1.60 update the NHL24+ roster and salary cap are off (Stock only).
 - Some players occasionally wear black helmets instead of their team colour.
 - Online play is not working.
-- Windows may warn you because the download is unsigned. Check the zip against the published SHA-256.
+- Windows may warn you because the download is unsigned. Compare the zip with the published SHA-256.
 
 ## Help and bug reports
 
-Join the Discord: https://discord.gg/qFMUzy2NVd
+1. In RecompLauncher, press **Open logs folder**.
+2. Send the **newest `.log` file** (it is called `shad_log.log`). It starts with a short block about your PC. Your Windows user name is hidden automatically as `<user>`.
+3. Say what you were doing when it went wrong.
 
-In the diagnostics zip, your Windows user name and profile folder name are replaced with `<user>` in the text files. Crash dump files (`.dmp`) can't be cleaned and may still contain them, so only send the zip to people you trust.
+Join the Discord: https://discord.gg/qFMUzy2NVd
 
 ## Building from source
 
-You need Windows 10/11 x64 with:
+You need Windows 10/11 x64 with Visual Studio or Build Tools ("Desktop development with C++"), LLVM (clang-cl), CMake, Ninja and Python 3.
 
-- Visual Studio 2022 or Build Tools 2022 with "Desktop development with C++"
-- LLVM (clang-cl), CMake, Ninja and Python 3
-
-1. Clone with submodules: `git clone --recursive <this repository>`
-2. In PowerShell, from the repository folder:
+1. Clone with submodules: `git clone --recursive https://github.com/reeno49/nhl24plus`
+2. From the repository folder:
    `powershell -NoProfile -ExecutionPolicy Bypass -File tools\build_nhlport.ps1`
    This builds `build\nhl24.exe`.
-3. Launcher: from `tools\launcher`, run
-   `C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /target:winexe /win32icon:NHL24Launcher.ico /resource:bg.jpg,bg.jpg /out:launcher.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Core.dll /r:System.Web.Extensions.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll NHL24Launcher.cs`
-4. Put `launcher.exe` next to `nhl24.exe` and the runtime DLLs (`msvcp140.dll`, `msvcp140_atomic_wait.dll`, `vcruntime140.dll`, `vcruntime140_1.dll`).
+3. The roster pack (`payload\roster`) is not in the repository, so a source build only offers Stock.
 
-The roster pack (`payload\`) is not in the repository, so a source build has no **Install roster + CBA patch**.
+The version number lives in one file, `VERSION`. Run `tools\set_version.ps1 -Apply` after changing it.
+
+The old custom launcher (`tools/launcher`) is legacy and only needed for the v0.1 builds.
 
 ## Credits
 

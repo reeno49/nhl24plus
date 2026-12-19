@@ -1,0 +1,952 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "NHL 24+",
+  "repo": "reeno49/nhl24plus",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your NHL 24 (PS4) game: the base .pkg file, or its extracted folder",
+      "help": "Use the base game, version 1.00 (CUSA37933 or CUSA37934), not the update. A .pkg needs about 40 GB free. An extracted folder is used where it is, so keep it there.",
+      "role": "game",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "pkg"
+          ]
+        },
+        {
+          "type": "folder"
+        }
+      ],
+      "check": {
+        "file": "eboot.bin",
+        "ids": [
+          "CUSA37933",
+          "CUSA37934"
+        ]
+      }
+    },
+    {
+      "id": "update",
+      "label": "Optional: the NHL 24 update, version 1.60 (.pkg)",
+      "help": "Leave this empty to play version 1.00 (recommended for now). With the update the game is version 1.60, but the NHL24+ roster and salary cap rules don't work with 1.60 yet, so you get the stock game. We are working on it. Your saves are copied to the save_backups folder before the version changes. To go back to 1.00, set up again with this empty. Needs about 7 GB free. Only works with a game installed from its .pkg.",
+      "role": "update",
+      "optional": true,
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "pkg"
+          ]
+        }
+      ]
+    }
+  ],
+  "start": {
+    "program": [
+      "nhl24.exe"
+    ],
+    "args": [],
+    "env": {
+      "NHLPORT_SKIP_PASS": "0",
+      "NHLPORT_RB_PROF": "0"
+    }
+  },
+  "prepare": {
+    "program": [
+      "nhl24.exe"
+    ],
+    "args": [
+      "--prepare",
+      "--game={input:game}",
+      "--update={input:update}"
+    ],
+    "label": "Installing your game (a .pkg can take several minutes)",
+    "done": [
+      "{install}/user/prepared.json"
+    ],
+    "keeps_copy": true
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "json",
+      "file": [
+        {
+          "path": "{install}/user/config.json"
+        }
+      ],
+      "new": {
+        "GPU/full_screen": "true",
+        "GPU/full_screen_mode": "\"Fullscreen (Borderless)\"",
+        "GPU/window_width": "1920",
+        "GPU/window_height": "1080",
+        "GPU/present_mode": "\"Mailbox\"",
+        "GPU/vblank_frequency": "240",
+        "GPU/hdr_allowed": "false",
+        "GPU/fsr_enabled": "false",
+        "GPU/rcas_enabled": "false",
+        "GPU/rcas_attenuation": "250",
+        "General/show_fps_counter": "false",
+        "General/console_language": "1",
+        "General/volume_slider": "100",
+        "General/trophy_popup_disabled": "false",
+        "General/redzone_patches": "true",
+        "General/trophy_notification_side": "\"right\"",
+        "General/trophy_notification_duration": "6",
+        "Input/is_circle_enter": "false",
+        "Input/background_controller_input": "false",
+        "Input/cursor_state": "1",
+        "Input/cursor_hide_timeout": "5",
+        "Input/merge_controllers": "false",
+        "Vulkan/gpu_id": "-1",
+        "Vulkan/pipeline_cache_enabled": "true",
+        "Audio/audio_backend": "0",
+        "Audio/sdl_main_output_device": "\"Default Device\""
+      }
+    },
+    {
+      "id": "nhl",
+      "format": "json",
+      "file": [
+        {
+          "path": "{install}/user/nhlplus.json"
+        }
+      ],
+      "new": {
+        "edition": "\"stock\"",
+        "lock_res": "true",
+        "reduce_stutter": "true",
+        "diag": "false"
+      }
+    }
+  ],
+  "settings": [
+    {
+      "id": "edition",
+      "label": "Edition",
+      "help": "Stock is the original game. NHL24+ has the new 2026-27 rosters and salary cap rules. Each keeps its own saves, so you can switch any time and nothing is lost. The NHL24+ roster and salary cap rules don't work with game version 1.60 yet, so you get the stock game. We are working on it.",
+      "group": "EDITION",
+      "in": "nhl",
+      "choices": [
+        {
+          "label": "Stock",
+          "set": {
+            "edition": "\"stock\""
+          }
+        },
+        {
+          "label": "NHL24+",
+          "set": {
+            "edition": "\"nhl24plus\""
+          }
+        }
+      ],
+      "defaults": {
+        "edition": "\"stock\""
+      }
+    },
+    {
+      "id": "display_mode",
+      "label": "Display mode",
+      "help": "Windowed, full screen, or a full-screen window with no borders (borderless is the safest).",
+      "group": "DISPLAY",
+      "choices": [
+        {
+          "label": "Windowed",
+          "set": {
+            "GPU/full_screen": "false",
+            "GPU/full_screen_mode": "\"Windowed\""
+          }
+        },
+        {
+          "label": "Fullscreen",
+          "set": {
+            "GPU/full_screen": "true",
+            "GPU/full_screen_mode": "\"Fullscreen\""
+          }
+        },
+        {
+          "label": "Borderless fullscreen",
+          "set": {
+            "GPU/full_screen": "true",
+            "GPU/full_screen_mode": "\"Fullscreen (Borderless)\""
+          }
+        }
+      ],
+      "defaults": {
+        "GPU/full_screen": "true",
+        "GPU/full_screen_mode": "\"Fullscreen (Borderless)\""
+      }
+    },
+    {
+      "id": "window_size",
+      "label": "Window size",
+      "help": "How big the window is. Only used when Display mode is Windowed.",
+      "group": "DISPLAY",
+      "choices": [
+        {
+          "label": "720p",
+          "set": {
+            "GPU/window_width": "1280",
+            "GPU/window_height": "720"
+          }
+        },
+        {
+          "label": "1080p",
+          "set": {
+            "GPU/window_width": "1920",
+            "GPU/window_height": "1080"
+          }
+        },
+        {
+          "label": "1440p",
+          "set": {
+            "GPU/window_width": "2560",
+            "GPU/window_height": "1440"
+          }
+        }
+      ],
+      "when": {
+        "GPU/full_screen": "false"
+      },
+      "defaults": {
+        "GPU/window_width": "1920",
+        "GPU/window_height": "1080"
+      }
+    },
+    {
+      "id": "vsync",
+      "label": "V-Sync",
+      "help": "Off is smoother with less delay. Turn On if you see the picture tearing.",
+      "group": "DISPLAY",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "GPU/present_mode": "\"Mailbox\""
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "GPU/present_mode": "\"Fifo\""
+          }
+        }
+      ],
+      "defaults": {
+        "GPU/present_mode": "\"Mailbox\""
+      }
+    },
+    {
+      "id": "unlocked_fps",
+      "label": "Unlocked frame rate",
+      "help": "Off keeps the game at its normal speed. On lets it run as fast as your PC can. Only turn On if your PC is fast.",
+      "group": "DISPLAY",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "GPU/vblank_frequency": "60"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "GPU/vblank_frequency": "240"
+          }
+        }
+      ],
+      "defaults": {
+        "GPU/vblank_frequency": "240"
+      }
+    },
+    {
+      "id": "hdr",
+      "label": "HDR",
+      "help": "Turn On only if your screen supports HDR.",
+      "group": "DISPLAY",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "GPU/hdr_allowed": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "GPU/hdr_allowed": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "GPU/hdr_allowed": "false"
+      }
+    },
+    {
+      "id": "fps",
+      "label": "Show FPS counter",
+      "help": "Shows the frames per second in a corner of the screen.",
+      "group": "DISPLAY",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "General/show_fps_counter": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "General/show_fps_counter": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "General/show_fps_counter": "false"
+      }
+    },
+    {
+      "id": "language",
+      "label": "Language",
+      "help": "The language the game uses, if the game has it.",
+      "group": "GAME",
+      "choices": [
+        {
+          "label": "English (US)",
+          "set": {
+            "General/console_language": "1"
+          }
+        },
+        {
+          "label": "English (UK)",
+          "set": {
+            "General/console_language": "18"
+          }
+        },
+        {
+          "label": "French (Canada)",
+          "set": {
+            "General/console_language": "22"
+          }
+        },
+        {
+          "label": "French (France)",
+          "set": {
+            "General/console_language": "2"
+          }
+        },
+        {
+          "label": "Spanish (Latin America)",
+          "set": {
+            "General/console_language": "20"
+          }
+        },
+        {
+          "label": "Spanish (Spain)",
+          "set": {
+            "General/console_language": "3"
+          }
+        },
+        {
+          "label": "German",
+          "set": {
+            "General/console_language": "4"
+          }
+        },
+        {
+          "label": "Italian",
+          "set": {
+            "General/console_language": "5"
+          }
+        },
+        {
+          "label": "Portuguese (Brazil)",
+          "set": {
+            "General/console_language": "17"
+          }
+        },
+        {
+          "label": "Portuguese (Portugal)",
+          "set": {
+            "General/console_language": "7"
+          }
+        },
+        {
+          "label": "Dutch",
+          "set": {
+            "General/console_language": "6"
+          }
+        },
+        {
+          "label": "Swedish",
+          "set": {
+            "General/console_language": "13"
+          }
+        },
+        {
+          "label": "Finnish",
+          "set": {
+            "General/console_language": "12"
+          }
+        },
+        {
+          "label": "Danish",
+          "set": {
+            "General/console_language": "14"
+          }
+        },
+        {
+          "label": "Norwegian",
+          "set": {
+            "General/console_language": "15"
+          }
+        },
+        {
+          "label": "Czech",
+          "set": {
+            "General/console_language": "23"
+          }
+        },
+        {
+          "label": "Polish",
+          "set": {
+            "General/console_language": "16"
+          }
+        },
+        {
+          "label": "Russian",
+          "set": {
+            "General/console_language": "8"
+          }
+        },
+        {
+          "label": "Japanese",
+          "set": {
+            "General/console_language": "0"
+          }
+        },
+        {
+          "label": "Korean",
+          "set": {
+            "General/console_language": "9"
+          }
+        },
+        {
+          "label": "Simplified Chinese",
+          "set": {
+            "General/console_language": "11"
+          }
+        },
+        {
+          "label": "Traditional Chinese",
+          "set": {
+            "General/console_language": "10"
+          }
+        }
+      ],
+      "defaults": {
+        "General/console_language": "1"
+      }
+    },
+    {
+      "id": "volume",
+      "label": "Volume",
+      "help": "Game volume, 0 to 100.",
+      "group": "GAME",
+      "slider": {
+        "key": "General/volume_slider",
+        "min": 0,
+        "max": 100,
+        "step": 5,
+        "format": "%d"
+      },
+      "defaults": {
+        "General/volume_slider": "100"
+      }
+    },
+    {
+      "id": "trophies",
+      "label": "Hide trophy popups",
+      "help": "Stops the trophy pop-ups from showing.",
+      "group": "GAME",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "General/trophy_popup_disabled": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "General/trophy_popup_disabled": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "General/trophy_popup_disabled": "false"
+      }
+    },
+    {
+      "id": "confirm",
+      "label": "Confirm button",
+      "help": "Which button means Yes. X is the usual PlayStation 4 way in the West. Circle is the Japanese way.",
+      "group": "GAME",
+      "choices": [
+        {
+          "label": "X",
+          "set": {
+            "Input/is_circle_enter": "false"
+          }
+        },
+        {
+          "label": "Circle",
+          "set": {
+            "Input/is_circle_enter": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "Input/is_circle_enter": "false"
+      }
+    },
+    {
+      "id": "gpu",
+      "label": "Graphics card",
+      "help": "Leave on Automatic. Only change it if the game uses the wrong card. If you pick a card number your PC does not have, the game will not start; set it back to Automatic.",
+      "group": "PC",
+      "choices": [
+        {
+          "label": "Automatic",
+          "set": {
+            "Vulkan/gpu_id": "-1"
+          }
+        },
+        {
+          "label": "Card 1",
+          "set": {
+            "Vulkan/gpu_id": "0"
+          }
+        },
+        {
+          "label": "Card 2",
+          "set": {
+            "Vulkan/gpu_id": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "Vulkan/gpu_id": "-1"
+      }
+    },
+    {
+      "id": "shader_cache",
+      "label": "Shader cache",
+      "help": "Saves work so later starts have less stutter. The first run is slower while it builds.",
+      "group": "PC",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "Vulkan/pipeline_cache_enabled": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "Vulkan/pipeline_cache_enabled": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "Vulkan/pipeline_cache_enabled": "true"
+      }
+    },
+    {
+      "id": "bg_pad",
+      "label": "Controller works in background",
+      "help": "Controller keeps working when the game window is not in front.",
+      "group": "PC",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "Input/background_controller_input": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "Input/background_controller_input": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "Input/background_controller_input": "false"
+      }
+    },
+    {
+      "id": "crashfix",
+      "label": "Crash fix for loading matches",
+      "help": "Works around a crash when a match loads. Keep On.",
+      "group": "FIXES",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "General/redzone_patches": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "General/redzone_patches": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "General/redzone_patches": "true"
+      }
+    },
+    {
+      "id": "lockres",
+      "label": "Lock resolution in replays and intros",
+      "help": "Keeps the picture size steady in replays and intros. Faster, a little less sharp there.",
+      "group": "FIXES",
+      "in": "nhl",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "lock_res": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "lock_res": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "lock_res": "true"
+      }
+    },
+    {
+      "id": "stutter",
+      "label": "Reduce stutter",
+      "help": "Skips some work early in each frame. If the game gets stuck at the opening faceoff, turn this Off.",
+      "group": "FIXES",
+      "in": "nhl",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "reduce_stutter": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "reduce_stutter": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "reduce_stutter": "true"
+      }
+    },
+    {
+      "id": "diag",
+      "label": "Diagnostic logging",
+      "help": "Writes extra detail to the log to help find bugs. Leave Off unless asked.",
+      "group": "FIXES",
+      "in": "nhl",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "diag": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "diag": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "diag": "false"
+      }
+    },
+    {
+      "id": "fsr",
+      "label": "FSR upscaling",
+      "help": "Draws smaller and scales up. Can be faster on slow PCs, a bit softer.",
+      "group": "Advanced",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "GPU/fsr_enabled": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "GPU/fsr_enabled": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "GPU/fsr_enabled": "false"
+      }
+    },
+    {
+      "id": "sharpen",
+      "label": "Sharpening",
+      "help": "Makes the picture crisper.",
+      "group": "Advanced",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "GPU/rcas_enabled": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "GPU/rcas_enabled": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "GPU/rcas_enabled": "false"
+      }
+    },
+    {
+      "id": "sharpen_strength",
+      "label": "Sharpening strength",
+      "help": "Lower number = sharper. Only matters when Sharpening is On.",
+      "group": "Advanced",
+      "slider": {
+        "key": "GPU/rcas_attenuation",
+        "min": 0,
+        "max": 1000,
+        "step": 25,
+        "format": "%d"
+      },
+      "defaults": {
+        "GPU/rcas_attenuation": "250"
+      }
+    },
+    {
+      "id": "cursor",
+      "label": "Mouse pointer hiding",
+      "help": "When the mouse pointer is hidden.",
+      "group": "Advanced",
+      "choices": [
+        {
+          "label": "Hide when idle",
+          "set": {
+            "Input/cursor_state": "1"
+          }
+        },
+        {
+          "label": "Never hide",
+          "set": {
+            "Input/cursor_state": "0"
+          }
+        },
+        {
+          "label": "Always hidden",
+          "set": {
+            "Input/cursor_state": "2"
+          }
+        }
+      ],
+      "defaults": {
+        "Input/cursor_state": "1"
+      }
+    },
+    {
+      "id": "cursor_delay",
+      "label": "Pointer hide delay (seconds)",
+      "help": "How long before an idle pointer hides.",
+      "group": "Advanced",
+      "slider": {
+        "key": "Input/cursor_hide_timeout",
+        "min": 1,
+        "max": 30,
+        "step": 1,
+        "format": "%d"
+      },
+      "defaults": {
+        "Input/cursor_hide_timeout": "5"
+      }
+    },
+    {
+      "id": "merge",
+      "label": "Merge two controllers",
+      "help": "Treats two controllers as one.",
+      "group": "Advanced",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "Input/merge_controllers": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "Input/merge_controllers": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "Input/merge_controllers": "false"
+      }
+    },
+    {
+      "id": "audio",
+      "label": "Audio system",
+      "help": "Which sound system the game uses. Leave on SDL unless you have sound problems.",
+      "group": "Advanced",
+      "choices": [
+        {
+          "label": "SDL",
+          "set": {
+            "Audio/audio_backend": "0"
+          }
+        },
+        {
+          "label": "OpenAL",
+          "set": {
+            "Audio/audio_backend": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "Audio/audio_backend": "0"
+      }
+    },
+    {
+      "id": "trophy_side",
+      "label": "Trophy popup position",
+      "help": "Where trophy pop-ups show.",
+      "group": "Advanced",
+      "choices": [
+        {
+          "label": "Right",
+          "set": {
+            "General/trophy_notification_side": "\"right\""
+          }
+        },
+        {
+          "label": "Left",
+          "set": {
+            "General/trophy_notification_side": "\"left\""
+          }
+        },
+        {
+          "label": "Top",
+          "set": {
+            "General/trophy_notification_side": "\"top\""
+          }
+        },
+        {
+          "label": "Bottom",
+          "set": {
+            "General/trophy_notification_side": "\"bottom\""
+          }
+        }
+      ],
+      "defaults": {
+        "General/trophy_notification_side": "\"right\""
+      }
+    },
+    {
+      "id": "trophy_time",
+      "label": "Trophy popup time (seconds)",
+      "help": "How long trophy pop-ups stay on screen.",
+      "group": "Advanced",
+      "slider": {
+        "key": "General/trophy_notification_duration",
+        "min": 1,
+        "max": 15,
+        "step": 1,
+        "format": "%d"
+      },
+      "defaults": {
+        "General/trophy_notification_duration": "6"
+      }
+    }
+  ],
+  "groups": [
+    {
+      "id": "Advanced",
+      "advanced": true
+    }
+  ],
+  "saves": [
+    "{install}/user/home",
+    "{install}/user/home_nhl24plus"
+  ],
+  "folders": {
+    "game": [
+      {
+        "path": "{install}/game_files",
+        "if": "{install}/user/game_in_install.txt"
+      },
+      {
+        "path": "{install}/user/game_elsewhere",
+        "if": "{install}/user/prepared.json"
+      },
+      {
+        "path": "{install}/game_files"
+      }
+    ],
+    "saves": [
+      {
+        "path": "{install}/user/home"
+      }
+    ],
+    "logs": [
+      {
+        "path": "{install}/user/log"
+      }
+    ]
+  },
+  "actions": [
+    {
+      "id": "logs",
+      "label": "Open logs folder",
+      "help": "If something goes wrong, open this folder and send the newest .log file (shad_log.log). It is safe to send: your Windows user name is replaced.",
+      "open": "logs"
+    }
+  ],
+  "exit_codes": {
+    "0": "ok",
+    "1": "The game could not start. Run Easy Setup again.",
+    "102": "NHL 24+ is already running. Close the other window first.",
+    "3221225477": "The game crashed (memory access error). Open the logs folder and send the newest .log file.",
+    "3221225725": "The game crashed (out of stack memory). Open the logs folder and send the newest .log file.",
+    "3221226505": "The game crashed (internal error). Open the logs folder and send the newest .log file.",
+    "3221226356": "The game crashed (heap error). Open the logs folder and send the newest .log file."
+  },
+  "system": {
+    "windows": {
+      "version": "10",
+      "graphics": {
+        "vulkan": "1.3"
+      }
+    }
+  }
+}
