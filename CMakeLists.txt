@@ -956,6 +956,16 @@ set(CORE src/core/aerolib/stubs.cpp
          src/core/file_format/pkg.h
          src/core/file_format/pkg_extract.cpp
          src/core/file_format/pkg_extract.h
+         src/core/prepare.cpp
+         src/core/prepare.h
+         src/core/edition.cpp
+         src/core/pc_info.cpp
+         src/core/pc_info.h
+         src/core/edition.h
+         src/core/restart_host.cpp
+         src/core/restart_host.h
+         src/core/roster_profile.cpp
+         src/core/roster_profile.h
          src/core/file_format/pkg_type.cpp
          src/core/file_format/pkg_type.h
          src/core/file_format/psf.cpp

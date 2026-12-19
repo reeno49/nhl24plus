@@ -15,6 +15,7 @@
 #include "common/elf_info.h"
 #include "common/logging/log.h"
 #include "common/path_util.h"
+#include "core/edition.h"
 #include "core/emulator_state.h"
 #include "core/file_format/psf.h"
 #include "memory_patcher.h"
@@ -155,6 +156,9 @@ void ApplyPatchesFromXML(std::filesystem::path path) {
                     if (metadataAppElf != g_eboot_name)
                         continue;
 
+                    if (Edition::SkipsPatch(currentPatchName))
+                        continue;
+
                     auto patchList = it->first_child();
                     for (pugi::xml_node_iterator patchLineIt = patchList.children().begin();
                          patchLineIt != patchList.children().end(); ++patchLineIt) {
@@ -233,18 +237,25 @@ static void ApplyResolutionLock() {
     const char* state = "off";
     if (!env || env[0] != '0') {
         // cmp byte ptr [rax + 0x16e], 0 ; jne <dynamic path> ; xor eax, eax
-        static constexpr u64 Offset = 0x5a44c32;
-        static constexpr std::array<u8, 15> Expected = {0x80, 0xb8, 0x6e, 0x01, 0x00,
-                                                        0x00, 0x00, 0x0f, 0x85, 0x96,
-                                                        0x1e, 0x00, 0x00, 0x31, 0xc0};
+        // One entry per known game version (1.00 and 1.60 differ only in offset and the jne displacement).
+        struct LockSite {
+            u64 offset;
+            std::array<u8, 15> expected;
+        };
+        static constexpr std::array<LockSite, 2> Sites = {{
+            {0x5a44c32, {0x80, 0xb8, 0x6e, 0x01, 0x00, 0x00, 0x00, 0x0f, 0x85, 0x96, 0x1e, 0x00, 0x00, 0x31, 0xc0}}, // v1.00
+            {0x5a71a5e, {0x80, 0xb8, 0x6e, 0x01, 0x00, 0x00, 0x00, 0x0f, 0x85, 0x8b, 0x17, 0x00, 0x00, 0x31, 0xc0}}, // v1.60
+        }};
         static constexpr std::array<u8, 6> Nop = {0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00};
-        auto* code = reinterpret_cast<u8*>(g_eboot_address + Offset);
-        if (Offset + Expected.size() <= g_eboot_image_size &&
-            std::memcmp(code, Expected.data(), Expected.size()) == 0) {
-            std::memcpy(code + 7, Nop.data(), Nop.size()); // the 6-byte jne
-            state = "on (full size)";
-        } else {
-            state = "on, but this game version is not supported";
+        state = "on, but this game version is not supported";
+        for (const auto& site : Sites) {
+            auto* code = reinterpret_cast<u8*>(g_eboot_address + site.offset);
+            if (site.offset + site.expected.size() <= g_eboot_image_size &&
+                std::memcmp(code, site.expected.data(), site.expected.size()) == 0) {
+                std::memcpy(code + 7, Nop.data(), Nop.size()); // the 6-byte jne
+                state = "on (full size)";
+                break;
+            }
         }
     }
     LOG_INFO(Loader, "nhlport resolution lock (NHLPORT_LOCK_RES): {}", state);
@@ -252,15 +263,24 @@ static void ApplyResolutionLock() {
 }
 
 void OnGameLoaded() {
+    const auto edition = Edition::Describe();
+    LOG_INFO(Loader, "Edition: {}", edition);
+    Diag::SetSessionInfo("edition", edition);
     std::filesystem::path patch_dir = Common::FS::GetUserPath(Common::FS::PathType::PatchesDir);
     if (!patch_file.empty()) {
 
-        auto file_path = (patch_dir / patch_file).native();
-        if (std::filesystem::exists(patch_file)) {
-            ApplyPatchesFromXML(patch_file);
-        } else {
-            ApplyPatchesFromXML(file_path);
+        // nhl24plus: main() gives a UTF-8 path, -p one in the system code page. Read as the wrong
+        // one, a folder with letters like "é" lost every patch.
+        std::filesystem::path file_path{patch_file};
+        try {
+            const std::filesystem::path utf8{std::u8string{patch_file.begin(), patch_file.end()}};
+            if (std::filesystem::exists(utf8)) {
+                file_path = utf8;
+            }
+        } catch (const std::exception&) {
+            // Not UTF-8.
         }
+        ApplyPatchesFromXML(std::filesystem::exists(file_path) ? file_path : patch_dir / file_path);
     } else if (EmulatorState::GetInstance()->IsAutoPatchesLoadEnabled()) {
         for (auto const& repo : std::filesystem::directory_iterator(patch_dir)) {
             if (!repo.is_directory()) {

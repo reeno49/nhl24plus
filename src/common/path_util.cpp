@@ -153,9 +153,8 @@ static auto UserPaths = [] {
             user_dir = (ec ? GetExecutableDirectory() : temp_dir) / "shadPS4";
         }
 #elif _WIN32
-        TCHAR appdata[MAX_PATH] = {0};
-        SHGetFolderPath(NULL, CSIDL_APPDATA, NULL, 0, appdata);
-        user_dir = std::filesystem::path(appdata) / "shadPS4";
+        // nhl24plus: always portable. A missing user\ folder is created next to the exe (below)
+        // instead of silently moving all data to %APPDATA%\shadPS4.
 #endif
     }
 

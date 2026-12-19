@@ -1,0 +1,244 @@
+// nhl24plus: PC-info block at the top of the game log. Lines go through the normal log, so the
+// user-name redaction in the log file sink covers them.
+#include "core/pc_info.h"
+
+#include <chrono>
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <fmt/format.h>
+#include <nlohmann/json.hpp>
+
+#include "common/logging/log.h"
+#include "common/path_util.h"
+#include "common/port_version.h"
+#include "core/edition.h"
+
+#ifdef _WIN32
+#include <windows.h>
+#include <hidsdi.h>
+#pragma comment(lib, "hid.lib")
+#endif
+
+namespace PcInfo {
+
+namespace {
+
+template <typename F>
+std::string Safe(F&& f) {
+    try {
+        auto s = f();
+        return s.empty() ? std::string{"unknown"} : std::string{s};
+    } catch (...) {
+        return "unknown";
+    }
+}
+
+#ifdef _WIN32
+std::string Utf8(const wchar_t* w) {
+    const int len = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
+    if (len <= 1) {
+        return {};
+    }
+    std::string s(len - 1, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w, -1, s.data(), len, nullptr, nullptr);
+    return s;
+}
+
+std::wstring RegString(HKEY root, const wchar_t* key, const wchar_t* value) {
+    wchar_t buf[512]{};
+    DWORD size = sizeof(buf) - sizeof(wchar_t);
+    if (RegGetValueW(root, key, value, RRF_RT_REG_SZ, nullptr, buf, &size) != ERROR_SUCCESS) {
+        return {};
+    }
+    return buf;
+}
+
+std::string WindowsVersion() {
+    using Fn = LONG(WINAPI*)(OSVERSIONINFOW*);
+    const auto fn = reinterpret_cast<Fn>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion"));
+    OSVERSIONINFOW v{sizeof(v)};
+    if (!fn || fn(&v) != 0) {
+        return {};
+    }
+    auto text = fmt::format("Windows {}.{} build {}", v.dwMajorVersion, v.dwMinorVersion,
+                            v.dwBuildNumber);
+    if (const auto disp = RegString(HKEY_LOCAL_MACHINE,
+                                    L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion",
+                                    L"DisplayVersion");
+        !disp.empty()) {
+        text += " (" + Utf8(disp.c_str()) + ")";
+    }
+    return text;
+}
+
+std::string Cpu() {
+    auto name = Utf8(RegString(HKEY_LOCAL_MACHINE,
+                               L"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0",
+                               L"ProcessorNameString")
+                         .c_str());
+    SYSTEM_INFO si;
+    GetNativeSystemInfo(&si);
+    return fmt::format("{}, {} logical cores", name.empty() ? "unknown" : name,
+                       si.dwNumberOfProcessors);
+}
+
+std::string Ram() {
+    MEMORYSTATUSEX m{sizeof(m)};
+    if (!GlobalMemoryStatusEx(&m)) {
+        return {};
+    }
+    return fmt::format("{:.1f} GB", m.ullTotalPhys / 1073741824.0);
+}
+
+std::string Gpus() {
+    std::string out;
+    DISPLAY_DEVICEW d{sizeof(d)};
+    for (DWORD i = 0; EnumDisplayDevicesW(nullptr, i, &d, 0) && i < 16; ++i, d.cb = sizeof(d)) {
+        if (d.StateFlags & DISPLAY_DEVICE_MIRRORING_DRIVER) {
+            continue;
+        }
+        std::string driver = "unknown";
+        // DeviceKey looks like \Registry\Machine\System\CurrentControlSet\Control\Video\...
+        std::wstring key = d.DeviceKey;
+        if (const auto pos = key.find(L"\\System\\"); pos != std::wstring::npos) {
+            const auto sub = key.substr(pos + 1);
+            if (const auto v = RegString(HKEY_LOCAL_MACHINE, sub.c_str(), L"DriverVersion");
+                !v.empty()) {
+                driver = Utf8(v.c_str());
+            }
+        }
+        const auto line = fmt::format("{} (driver {})", Utf8(d.DeviceString), driver);
+        if (out.find(line) == std::string::npos) {
+            out += (out.empty() ? "" : "; ") + line;
+        }
+    }
+    return out;
+}
+
+std::string Controllers() {
+    UINT count = 0;
+    if (GetRawInputDeviceList(nullptr, &count, sizeof(RAWINPUTDEVICELIST)) == static_cast<UINT>(-1) ||
+        count == 0) {
+        return "none seen";
+    }
+    std::vector<RAWINPUTDEVICELIST> list(count);
+    if (GetRawInputDeviceList(list.data(), &count, sizeof(RAWINPUTDEVICELIST)) ==
+        static_cast<UINT>(-1)) {
+        return {};
+    }
+    std::string out;
+    for (UINT i = 0; i < count; ++i) {
+        if (list[i].dwType != RIM_TYPEHID) {
+            continue;
+        }
+        RID_DEVICE_INFO info{sizeof(RID_DEVICE_INFO)};
+        UINT size = sizeof(info);
+        if (GetRawInputDeviceInfoW(list[i].hDevice, RIDI_DEVICEINFO, &info, &size) ==
+                static_cast<UINT>(-1) ||
+            info.hid.usUsagePage != 1 || (info.hid.usUsage != 4 && info.hid.usUsage != 5)) {
+            continue;
+        }
+        UINT chars = 0;
+        GetRawInputDeviceInfoW(list[i].hDevice, RIDI_DEVICENAME, nullptr, &chars);
+        std::wstring path(chars, L'\0');
+        std::string name = fmt::format("controller {:04X}:{:04X}", info.hid.dwVendorId,
+                                       info.hid.dwProductId);
+        if (chars > 1 && GetRawInputDeviceInfoW(list[i].hDevice, RIDI_DEVICENAME, path.data(),
+                                                 &chars) != static_cast<UINT>(-1)) {
+            const HANDLE h = CreateFileW(path.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                         nullptr, OPEN_EXISTING, 0, nullptr);
+            if (h != INVALID_HANDLE_VALUE) {
+                wchar_t prod[128]{};
+                if (HidD_GetProductString(h, prod, sizeof(prod) - sizeof(wchar_t)) && prod[0]) {
+                    name = fmt::format("{} ({:04X}:{:04X})", Utf8(prod), info.hid.dwVendorId,
+                                       info.hid.dwProductId);
+                }
+                CloseHandle(h);
+            }
+        }
+        out += (out.empty() ? "" : "; ") + name;
+    }
+    return out.empty() ? "none seen" : out;
+}
+#endif
+
+std::string InstallPathType() {
+    namespace fs = std::filesystem;
+    const auto exe = Common::FS::GetExecutableDirectory();
+    const auto s = Common::FS::PathToUTF8String(exe);
+    std::string lower = s;
+    for (auto& c : lower) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    std::string kinds = "portable folder";
+    if (lower.find("onedrive") != std::string::npos) {
+        kinds += ", inside OneDrive";
+    }
+    if (lower.rfind("\\\\", 0) == 0) {
+        kinds += ", network share";
+    }
+    if (lower.find("\\program files") != std::string::npos) {
+        kinds += ", inside Program Files";
+    }
+    if (lower.find("\\windowsapps") != std::string::npos) {
+        kinds += ", inside WindowsApps";
+    }
+    if (s.size() > 150) {
+        kinds += fmt::format(", long path ({} characters)", s.size());
+    }
+    for (unsigned char c : s) {
+        if (c >= 0x80) {
+            kinds += ", non-ASCII characters in path";
+            break;
+        }
+    }
+    return kinds;
+}
+
+std::string JsonLine(const std::filesystem::path& path) {
+    std::ifstream in{path};
+    if (!in) {
+        return "(file not found)";
+    }
+    const auto j = nlohmann::json::parse(in, nullptr, false);
+    if (j.is_discarded()) {
+        return "(unreadable)";
+    }
+    auto s = j.dump();
+    if (s.size() > 3000) {
+        s.resize(3000);
+        s += "...";
+    }
+    return s;
+}
+
+} // namespace
+
+void WriteHeader(const std::string& game_app_ver, const std::string& game_id) {
+    const auto start = std::chrono::steady_clock::now();
+    const auto user = Common::FS::GetUserPath(Common::FS::PathType::UserDir);
+    LOG_INFO(Config, "==== NHL 24+ PC info (safe to send: your Windows user name is replaced) ====");
+    LOG_INFO(Config, "Version: {}", NHL24PLUS_FULL_TITLE);
+    LOG_INFO(Config, "Game: {} APP_VER {}", game_id.empty() ? "unknown" : game_id,
+             game_app_ver.empty() ? "unknown" : game_app_ver);
+    LOG_INFO(Config, "Edition: {}", Safe([] { return Edition::Describe(); }));
+    Edition::LogPending();
+#ifdef _WIN32
+    LOG_INFO(Config, "Windows: {}", Safe(WindowsVersion));
+    LOG_INFO(Config, "CPU: {}", Safe(Cpu));
+    LOG_INFO(Config, "RAM: {}", Safe(Ram));
+    LOG_INFO(Config, "Graphics card(s): {}", Safe(Gpus));
+    LOG_INFO(Config, "Controllers: {}", Safe(Controllers));
+#endif
+    LOG_INFO(Config, "Vulkan: version and device lines follow further down in this log");
+    LOG_INFO(Config, "Install: {}", Safe(InstallPathType));
+    LOG_INFO(Config, "Settings user/nhlplus.json: {}", Safe([&] { return JsonLine(user / "nhlplus.json"); }));
+    LOG_INFO(Config, "Settings user/config.json: {}", Safe([&] { return JsonLine(user / "config.json"); }));
+    LOG_INFO(Config, "==== end of PC info ({} ms) ====",
+             std::chrono::duration_cast<std::chrono::milliseconds>(
+                 std::chrono::steady_clock::now() - start)
+                 .count());
+}
+
+} // namespace PcInfo

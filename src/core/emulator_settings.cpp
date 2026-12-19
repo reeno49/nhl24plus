@@ -11,6 +11,7 @@
 #include "common/assert.h"
 #include "common/logging/formatter.h"
 #include "common/logging/log.h"
+#include "core/edition.h"
 #include "emulator_settings.h"
 #include "emulator_state.h"
 
@@ -177,6 +178,9 @@ const std::vector<bool> EmulatorSettingsImpl::GetGameInstallDirsEnabled() {
 }
 
 std::filesystem::path EmulatorSettingsImpl::GetHomeDir() {
+    if (const auto edition_dir = Edition::HomeDir()) {
+        return *edition_dir;
+    }
     if (m_general.home_dir.value.empty()) {
         return Common::FS::GetUserPath(Common::FS::PathType::HomeDir);
     }

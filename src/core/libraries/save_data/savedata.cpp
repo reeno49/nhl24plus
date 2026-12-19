@@ -15,6 +15,7 @@
 #include "common/logging/log.h"
 #include "common/path_util.h"
 #include "common/string_util.h"
+#include "core/edition.h"
 #include "core/emulator_settings.h"
 #include "core/file_format/psf.h"
 #include "core/file_sys/fs.h"
@@ -477,6 +478,7 @@ static Error saveDataMount(const OrbisSaveDataMount2* mount_info,
     }
 
     g_mount_slots[slot_num].emplace(std::move(save_instance));
+    Edition::OnSaveOpened();
 
     return Error::OK;
 }
@@ -500,6 +502,7 @@ static Error Umount(const OrbisSaveDataMountPoint* mountPoint, bool call_backup 
             if (slot_name == mount_point_str) {
                 // TODO: check if is busy
                 instance->Umount();
+                Edition::OnSaveClosed(instance->GetDirName());
                 if (call_backup) {
                     Backup::StartThread();
                     Backup::NewRequest(instance->GetUserId(), instance->GetTitleId(),

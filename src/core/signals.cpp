@@ -45,7 +45,11 @@ static void WriteCrashDump(EXCEPTION_POINTERS* pExp) noexcept {
     const auto stamp = std::chrono::duration_cast<std::chrono::seconds>(
                            std::chrono::system_clock::now().time_since_epoch())
                            .count();
-    const auto path = Common::FS::GetUserPath(Common::FS::PathType::LogDir) /
+    // nhl24plus: dumps go to user\crash, not the log folder (see main.cpp CrashFilter).
+    const auto crash_dir = Common::FS::GetUserPath(Common::FS::PathType::UserDir) / "crash";
+    std::error_code dir_ec;
+    std::filesystem::create_directories(crash_dir, dir_ec);
+    const auto path = (dir_ec ? Common::FS::GetUserPath(Common::FS::PathType::LogDir) : crash_dir) /
                       fmt::format("crash_{}.dmp", stamp);
     const HANDLE file = CreateFileW(path.wstring().c_str(), GENERIC_WRITE, 0, nullptr,
                                     CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  NHL 24 (CUSA37933 / CUSA37934, APP_VER 01.00 / 01.60) - nhlport game patches, loaded by shadPS4's MemoryPatcher
+  NHL 24 (CUSA37933, APP_VER 01.00) - nhlport game patches, loaded by shadPS4's MemoryPatcher
   (run with  shadPS4.exe -p nhl24.xml ; the file is looked up in <user>/patches/).
 
   Addresses are eboot.bin virtual addresses with the 0x400000 base the patch repository uses,
@@ -20,14 +20,156 @@
       <Line Type="byte" Address="0x068ACB70" Value="0xEB"/>
     </PatchList>
   </Metadata>
-  <!--
-    Same patch for the 1.60 update (APP_VER 01.60). The instruction moved: in the 1.60 eboot.bin the
-    "cmp qword ptr [rdi+8], 0 ; je +0x48" is at eboot+0x64e076b, so the je opcode byte is at
-    0x68E0770 (checked against the installed 1.60 eboot.bin; the 1.00 entry above is unchanged).
-  -->
   <Metadata Name="Synchronous replay compression (fixes black ice / frozen gameplay)" isEnabled="true" AppVer="01.60" AppElf="eboot.bin" Author="nhlport">
     <PatchList>
+      <!--
+        Same fix as the 01.00 entry above, for the v1.60 update eboot (2026-12-17). The function is
+        byte-identical in 1.60 apart from rip-relative/call displacements (verified against
+        NHL.24.Update.v1.60-CUSA37933.pkg); the je moved from 0x068ACB70 to 0x068E0770.
+      -->
       <Line Type="byte" Address="0x068E0770" Value="0xEB"/>
+    </PatchList>
+  </Metadata>
+  <Metadata Name="CBA: min salary 850K-1M, ELC max, cap 104M then 113.5M (item 40)" isEnabled="true" AppVer="01.00" AppElf="eboot.bin" Author="nhlport">
+    <PatchList>
+      <!--
+        Item 40 (2026-11-29). Live CBA values sit in eboot .bss 0xbcb9420 [floor, cap, min, max, rookie max] (img offsets).
+        Init (3 sites, fns 0x8150c50 / 0x8899230 / 0x889be20): season-1 values forced: floor 76.9M, cap 104M, min 850K,
+        max 20.8M, ELC max 1M (game data table lookups are still called, results ignored).
+        Season rollover (fn 0x8203040 @0x821a41a) jumps to a cave in the ret-stub padding at 0x8b8a071 (ret bytes kept):
+        min = min(old min + 50K, 1M); ELC max = min + 175K; if cap is still 104M: table cap/floor = 113.5M/83.9M (2027-28), later years = game growth (CAP_JUMP=True, 2026-11-30).
+        Max salary is still the game's % of cap at rollover. Builder: roster_project/scratch/rk_exe/cba_patch.py
+        Set isEnabled="false" to turn it off.
+      -->
+      <Line Type="bytes" Address="0x0855279D" Value="4889DF4C89E64C89FAC6459800C7057C6CB60340420F009090"/> <!-- initA rookie max; orig 8B45C84889DF4C89E64C89FAC745980000000089057A6CB603 -->
+      <Line Type="bytes" Address="0x085527BB" Value="4889DF4C89E64C89FAC6459802C705566CB60350F80C00C705506CB60300623D019090"/> <!-- initA min/max; orig C5FB1045C84889DF4C89E64C89FAC7459802000000C4E37904C0E1C5F813054A6CB603 -->
+      <Line Type="bytes" Address="0x085527E3" Value="C6058667B60300C605F324720201C705256CB603A0669504C7051F6CB60300EA3206C605386CB603019090"/> <!-- initA floor/cap; orig C5FB1045C8C6058167B60300C605EE24720201C4E37904C0E1C5F813051C6CB603C705366CB60301000000 -->
+      <Line Type="bytes" Address="0x08C99355" Value="4889DF4C89FE4C89F2C68550FFFFFF00C705C100420340420F009090"/> <!-- initB rookie max; orig 8B45804889DF4C89FE4C89F2C78550FFFFFF000000008905BF004203 -->
+      <Line Type="bytes" Address="0x08C99376" Value="4889DF4C89FE4C89F2C68550FFFFFF02C7059800420350F80C00C7059200420300623D019090"/> <!-- initB min/max; orig C5FB1045804889DF4C89FE4C89F2C78550FFFFFF02000000C4E37904C0E1C5F813058C004203 -->
+      <Line Type="bytes" Address="0x08C993A1" Value="C70575004203A0669504C7056F00420300EA3206C605880042030148833DC4FB41030090"/> <!-- initB floor/cap; orig C5FA7E458048833DDAFB410300C5F970C0E1C5F9D60565004203C7057F00420301000000 -->
+      <Line Type="bytes" Address="0x08C9C570" Value="4889DF4C89FE4C89F2C6459800C705A9CE410340420F009090"/> <!-- initC rookie max; orig 8B45C84889DF4C89FE4C89F2C74598000000008905A7CE4103 -->
+      <Line Type="bytes" Address="0x08C9C58E" Value="4889DF4C89FE4C89F2C6459802C70583CE410350F80C00C7057DCE410300623D019090"/> <!-- initC min/max; orig C5FB1045C84889DF4C89FE4C89F2C7459802000000C4E37904C0E1C5F8130577CE4103 -->
+      <Line Type="bytes" Address="0x08C9C5B6" Value="488B3D73CD410331F6C70557CE4103A0669504C70551CE410300EA3206C6056ACE4103019090"/> <!-- initC floor/cap; orig C5FB1045C8488B3D6ECD410331F6C4E37904C0E1C5F813054ECE4103C70568CE410301000000 -->
+      <Line Type="bytes" Address="0x08F8A071" Value="C5FB108424181F0000"/> <!-- cave; orig 909090909090909090 -->
+      <Line Type="bytes" Address="0x08F8A07A" Value="EB05"/> <!-- cave; orig 9090 -->
+      <Line Type="bytes" Address="0x08F8A081" Value="8B05A1F31203"/> <!-- cave; orig 909090909090 -->
+      <Line Type="bytes" Address="0x08F8A087" Value="0550C30000"/> <!-- cave; orig 9090909090 -->
+      <Line Type="bytes" Address="0x08F8A08C" Value="EB03"/> <!-- cave; orig 9090 -->
+      <Line Type="bytes" Address="0x08F8A091" Value="41BF40420F00"/> <!-- cave; orig 909090909090 -->
+      <Line Type="bytes" Address="0x08F8A097" Value="4439F8"/> <!-- cave; orig 909090 -->
+      <Line Type="bytes" Address="0x08F8A09A" Value="440F42F8"/> <!-- cave; orig 90909090 -->
+      <Line Type="bytes" Address="0x08F8A09E" Value="EB01"/> <!-- cave; orig 9090 -->
+      <Line Type="bytes" Address="0x08F8A0A1" Value="458DA798AB0200"/> <!-- cave; orig 90909090909090 -->
+      <Line Type="bytes" Address="0x08F8A0A8" Value="EB07"/> <!-- cave; orig 9090 -->
+      <Line Type="bytes" Address="0x08F8A0B1" Value="44893D70F31203"/> <!-- cave; orig 90909090909090 -->
+      <Line Type="bytes" Address="0x08F8A0B8" Value="EB07"/> <!-- cave; orig 9090 -->
+      <Line Type="bytes" Address="0x08F8A0C1" Value="44892568F31203"/> <!-- cave; orig 90909090909090 -->
+      <Line Type="bytes" Address="0x08F8A0C8" Value="EB07"/> <!-- cave; orig 9090 -->
+      <Line Type="bytes" Address="0x08F8A0D1" Value="813D49F3120300EA3206"/> <!-- cave; orig 90909090909090909090 -->
+      <Line Type="bytes" Address="0x08F8A0DB" Value="EB04"/> <!-- cave; orig 9090 -->
+      <Line Type="bytes" Address="0x08F8A0E1" Value="0F8520000000"/> <!-- cave; orig 909090909090 -->
+      <Line Type="bytes" Address="0x08F8A0E7" Value="B860DFC306"/> <!-- cave; orig 9090909090 -->
+      <Line Type="bytes" Address="0x08F8A0EC" Value="EB03"/> <!-- cave; orig 9090 -->
+      <Line Type="bytes" Address="0x08F8A0F1" Value="C5F96EC0"/> <!-- cave; orig 90909090 -->
+      <Line Type="bytes" Address="0x08F8A0F5" Value="B860360005"/> <!-- cave; orig 9090909090 -->
+      <Line Type="bytes" Address="0x08F8A0FA" Value="EB05"/> <!-- cave; orig 9090 -->
+      <Line Type="bytes" Address="0x08F8A101" Value="C4E37922C001"/> <!-- cave; orig 909090909090 -->
+      <Line Type="bytes" Address="0x08F8A107" Value="C5F829442430"/> <!-- cave; orig 909090909090 -->
+      <Line Type="bytes" Address="0x08F8A10D" Value="EB02"/> <!-- cave; orig 9090 -->
+      <Line Type="bytes" Address="0x08F8A111" Value="E9210369FF"/> <!-- cave; orig 9090909090 -->
+      <Line Type="bytes" Address="0x0861A41A" Value="E952FC9600909090909090909090909090909090909090909090909090"/> <!-- rollover -> cave; orig C5FB108424181F000044893DFEEFA903448925FFEFA903C5F829442430 -->
+    </PatchList>
+  </Metadata>
+  <Metadata Name="Franchise start: no team salary rescale (item 42)" isEnabled="true" AppVer="01.00" AppElf="eboot.bin" Author="nhlport">
+    <PatchList>
+      <!--
+        Item 42 (2026-11-30). LeagueMultiGame::_ScaleTeamSalaries / _MakeTeamSalaryCapCompliant (fn 0x81e4950, img offsets;
+        called per team from 0x81b9bcd at league/Franchise creation) rescaled contracts: under-floor teams up to the floor,
+        over-cap teams down, extensions down when next-season commitments pass the cap. Each line turns a branch into the
+        game's own existing skip path. The per-player clamp to [min, max] still runs. Toggle with isEnabled.
+      -->
+      <Line Type="bytes" Address="0x085E6267" Value="E95509000090"/> <!-- skip salary remap (ScaleSalaries 0x8759360) -> clamp step; orig 0F8554090000 -->
+      <Line Type="bytes" Address="0x085E6E28" Value="E9C004000090"/> <!-- skip this-season over-cap / under-floor team scaling; orig 0F8CBF040000 -->
+      <Line Type="bytes" Address="0x085E7630" Value="E9AB030000"/> <!-- skip next-season cap compliance (extension + salary scale-down); orig 488B442430 -->
+    </PatchList>
+  </Metadata>
+  <Metadata Name="In-season: no team cap-compliance rescale (item 44)" isEnabled="true" AppVer="01.00" AppElf="eboot.bin" Author="nhlport">
+    <PatchList>
+      <!--
+        Item 44 (2026-12-01). OrgRosterBrain team cap compliance (fn 0x86a0720, img offsets; called from 0x81c43fd, 0x81fbea5,
+        0x821ae2d during Franchise days/phases) rescaled contracts in-season: over-cap teams' salaries x(cap/payroll) -75K, clamped
+        to the min (also the AHL 850K cuts, item 43); under-floor teams raised; extensions cut toward the current salary when
+        next-season commitments pass the cap (Marchenko 12.5 -> 6.195M). Each line turns a branch into the game's own skip path;
+        the rest of the function still runs. Toggle with isEnabled. Builder: roster_project/scratch/rk_exe/sal2_patch.py
+      -->
+      <Line Type="bytes" Address="0x08AA0886" Value="E9BE05000090"/> <!-- skip this-season over-cap scale-down AND under-floor scale-up -> extension/next-season step; orig 0F86B8030000 -->
+      <Line Type="bytes" Address="0x08AA0F5C" Value="E9F105000090"/> <!-- skip next-season cap compliance (extensions toward current salary, then salaries) -> tail; orig 0F86F0050000 -->
+    </PatchList>
+  </Metadata>
+  <Metadata Name="CBA: min salary 850K-1M, ELC max, cap 104M then 113.5M (item 40)" isEnabled="true" AppVer="01.60" AppElf="eboot.bin" Author="nhlport">
+    <PatchList>
+      <!--
+        1.60 port (2026-12-17): same patch for the v1.60 update eboot. Sites re-located by masked byte match (init sites byte-identical
+        apart from displacements); CBA .bss block moved +0x204CA0 (floor 0xbebe0c0, cap +4, min +8, max +c, rookie max +10, flag +24),
+        cave in ret padding at 0x8b1ed60. Builder: roster_project/scratch/rk_exe/cba_patch160.py. UNTESTED in game unless noted in CLAUDE.md.
+      -->
+      <Line Type="bytes" Address="0x0862F6FD" Value="4889DF4C89E64C89FAC6459800C705BCE9C80340420F009090"/> <!-- initA rookie max; orig 8B45C84889DF4C89E64C89FAC74598000000008905BAE9C803 -->
+      <Line Type="bytes" Address="0x0862F71B" Value="4889DF4C89E64C89FAC6459802C70596E9C80350F80C00C70590E9C80300623D019090"/> <!-- initA min/max; orig C5FB1045C84889DF4C89E64C89FAC7459802000000C4E37904C0E1C5F813058AE9C803 -->
+      <Line Type="bytes" Address="0x0862F743" Value="C605C6E4C80300C6057356840201C70565E9C803A0669504C7055FE9C80300EA3206C60578E9C803019090"/> <!-- initA floor/cap; orig C5FB1045C8C605C1E4C80300C6056E56840201C4E37904C0E1C5F813055CE9C803C70576E9C80301000000 -->
+      <Line Type="bytes" Address="0x08D80BD5" Value="4889DF4C89FE4C89F2C68550FFFFFF00C705E1D4530340420F009090"/> <!-- initB rookie max; orig 8B45804889DF4C89FE4C89F2C78550FFFFFF000000008905DFD45303 -->
+      <Line Type="bytes" Address="0x08D80BF6" Value="4889DF4C89FE4C89F2C68550FFFFFF02C705B8D4530350F80C00C705B2D4530300623D019090"/> <!-- initB min/max; orig C5FB1045804889DF4C89FE4C89F2C78550FFFFFF02000000C4E37904C0E1C5F81305ACD45303 -->
+      <Line Type="bytes" Address="0x08D80C21" Value="C70595D45303A0669504C7058FD4530300EA3206C605A8D453030148833DE4CF53030090"/> <!-- initB floor/cap; orig C5FA7E458048833DFACF530300C5F970C0E1C5F9D60585D45303C7059FD4530301000000 -->
+      <Line Type="bytes" Address="0x08D83DC0" Value="4889DF4C89FE4C89F2C6459800C705F9A2530340420F009090"/> <!-- initC rookie max; orig 8B45C84889DF4C89FE4C89F2C74598000000008905F7A25303 -->
+      <Line Type="bytes" Address="0x08D83DDE" Value="4889DF4C89FE4C89F2C6459802C705D3A2530350F80C00C705CDA2530300623D019090"/> <!-- initC min/max; orig C5FB1045C84889DF4C89FE4C89F2C7459802000000C4E37904C0E1C5F81305C7A25303 -->
+      <Line Type="bytes" Address="0x08D83E06" Value="488B3DC3A1530331F6C705A7A25303A0669504C705A1A2530300EA3206C605BAA25303019090"/> <!-- initC floor/cap; orig C5FB1045C8488B3DBEA1530331F6C4E37904C0E1C5F813059EA25303C705B8A2530301000000 -->
+      <Line Type="bytes" Address="0x08F1ED61" Value="C5FB108424181F0000"/> <!-- cave; orig 909090909090909090 -->
+      <Line Type="bytes" Address="0x08F1ED6A" Value="EB05"/> <!-- cave; orig 9090 -->
+      <Line Type="bytes" Address="0x08F1ED71" Value="8B0551F33903"/> <!-- cave; orig 909090909090 -->
+      <Line Type="bytes" Address="0x08F1ED77" Value="0550C30000"/> <!-- cave; orig 9090909090 -->
+      <Line Type="bytes" Address="0x08F1ED7C" Value="EB03"/> <!-- cave; orig 9090 -->
+      <Line Type="bytes" Address="0x08F1ED81" Value="41BF40420F00"/> <!-- cave; orig 909090909090 -->
+      <Line Type="bytes" Address="0x08F1ED87" Value="4439F8"/> <!-- cave; orig 909090 -->
+      <Line Type="bytes" Address="0x08F1ED8A" Value="440F42F8"/> <!-- cave; orig 90909090 -->
+      <Line Type="bytes" Address="0x08F1ED8E" Value="EB01"/> <!-- cave; orig 9090 -->
+      <Line Type="bytes" Address="0x08F1ED91" Value="458DA798AB0200"/> <!-- cave; orig 90909090909090 -->
+      <Line Type="bytes" Address="0x08F1ED98" Value="EB07"/> <!-- cave; orig 9090 -->
+      <Line Type="bytes" Address="0x08F1EDA1" Value="44893D20F33903"/> <!-- cave; orig 90909090909090 -->
+      <Line Type="bytes" Address="0x08F1EDA8" Value="EB07"/> <!-- cave; orig 9090 -->
+      <Line Type="bytes" Address="0x08F1EDB1" Value="44892518F33903"/> <!-- cave; orig 90909090909090 -->
+      <Line Type="bytes" Address="0x08F1EDB8" Value="EB07"/> <!-- cave; orig 9090 -->
+      <Line Type="bytes" Address="0x08F1EDC1" Value="813DF9F2390300EA3206"/> <!-- cave; orig 90909090909090909090 -->
+      <Line Type="bytes" Address="0x08F1EDCB" Value="EB04"/> <!-- cave; orig 9090 -->
+      <Line Type="bytes" Address="0x08F1EDD1" Value="0F8520000000"/> <!-- cave; orig 909090909090 -->
+      <Line Type="bytes" Address="0x08F1EDD7" Value="B860DFC306"/> <!-- cave; orig 9090909090 -->
+      <Line Type="bytes" Address="0x08F1EDDC" Value="EB03"/> <!-- cave; orig 9090 -->
+      <Line Type="bytes" Address="0x08F1EDE1" Value="C5F96EC0"/> <!-- cave; orig 90909090 -->
+      <Line Type="bytes" Address="0x08F1EDE5" Value="B860360005"/> <!-- cave; orig 9090909090 -->
+      <Line Type="bytes" Address="0x08F1EDEA" Value="EB05"/> <!-- cave; orig 9090 -->
+      <Line Type="bytes" Address="0x08F1EDF1" Value="C4E37922C001"/> <!-- cave; orig 909090909090 -->
+      <Line Type="bytes" Address="0x08F1EDF7" Value="C5F829442430"/> <!-- cave; orig 909090909090 -->
+      <Line Type="bytes" Address="0x08F1EDFD" Value="EB02"/> <!-- cave; orig 9090 -->
+      <Line Type="bytes" Address="0x08F1EE01" Value="E921477DFF"/> <!-- cave; orig 9090909090 -->
+      <Line Type="bytes" Address="0x086F350A" Value="E952B88200909090909090909090909090909090909090909090909090"/> <!-- rollover -> cave; orig C5FB108424F81E000044893DAEABBC03448925AFABBC03C5F829442420 -->
+    </PatchList>
+  </Metadata>
+  <Metadata Name="Franchise start: no team salary rescale (item 42)" isEnabled="true" AppVer="01.60" AppElf="eboot.bin" Author="nhlport">
+    <PatchList>
+      <!--
+        1.60 port (2026-12-17): fn recompiled (registers/stack offsets differ), three branches re-found by hand; each jumps to the same
+        skip target as in 1.00 (0x82c4080, 0x82c47e9, 0x82c4ee0). UNTESTED in game.
+      -->
+      <Line Type="bytes" Address="0x086C3652" Value="E9290A000090"/> <!-- skip salary remap -> clamp step; orig 0F85280A0000 -->
+      <Line Type="bytes" Address="0x086C42F1" Value="E9F304000090"/> <!-- skip this-season over-cap / under-floor team scaling; orig 0F8CF2040000 -->
+      <Line Type="bytes" Address="0x086C4B23" Value="E9B8030000"/> <!-- skip next-season cap compliance; orig 488B442428 -->
+    </PatchList>
+  </Metadata>
+  <Metadata Name="In-season: no team cap-compliance rescale (item 44)" isEnabled="true" AppVer="01.60" AppElf="eboot.bin" Author="nhlport">
+    <PatchList>
+      <!--
+        1.60 port (2026-12-17): function byte-identical apart from displacements; same jbe->jmp bytes. UNTESTED in game.
+      -->
+      <Line Type="bytes" Address="0x08B80C36" Value="E9BE05000090"/> <!-- skip this-season over-cap scale-down AND under-floor scale-up; orig 0F86B8030000 -->
+      <Line Type="bytes" Address="0x08B8130C" Value="E9F105000090"/> <!-- skip next-season cap compliance; orig 0F86F0050000 -->
     </PatchList>
   </Metadata>
 </Patch>

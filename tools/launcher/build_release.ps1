@@ -31,15 +31,36 @@ Add-Content (Join-Path $stage 'README.txt') ("`r`nBuild: " + $build)
 $version = [regex]::Match((Get-Content (Join-Path $here 'NHL24Launcher.cs') -Raw), 'AppTitle = "([^"]+)"').Groups[1].Value
 if (-not $version) { throw 'AppTitle not found in NHL24Launcher.cs.' }
 "$version (build $build)" | Set-Content (Join-Path $stage 'VERSION.txt') -Encoding ascii
+# nhl24.exe reads payload\roster for the NHL24+ edition; without all of it players only get Stock.
+foreach ($f in 'DATA','INDEX','NAME','nhl24.xml','sce_sys\icon0.png','sce_sys\param.sfo') {
+    if (-not (Test-Path (Join-Path $here "payload\roster\$f"))) { throw "payload\roster\$f is missing." }
+}
 Copy-Item (Join-Path $here 'payload') $stage -Recurse
 Copy-Item (Join-Path $here 'ship\user') $stage -Recurse
 
-$zip = Join-Path $dist 'NHL24Plus.zip'
+# RecompLauncher name: NHL24Plus-v<version>-Windows-x64.zip (version = AppTitle, e.g. "nhl24plus v0.1.2-beta" -> 0.1.2-beta)
+$ver = ([regex]::Match($version, 'v(\d[^\s]*)')).Groups[1].Value
+if (-not $ver) { throw "No version number in AppTitle '$version'." }
+$zipName = "NHL24Plus-v$ver-Windows-x64.zip"
+$zip = Join-Path $dist $zipName
 if (Test-Path $zip) { Remove-Item $zip }
-# Zip the stage's contents (no wrapper folder): launcher.exe and recomplauncher.json sit at the top.
-Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip
+# Never ship the player's settings: user\config.json would overwrite theirs on update.
+$cfg = Join-Path $stage 'user\config.json'
+if (Test-Path $cfg) { Remove-Item $cfg -Force }
+# Built with .NET ZipArchive so entries use forward slashes (Compress-Archive writes backslashes).
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$fs = [System.IO.File]::Open($zip, 'Create')
+$za = New-Object System.IO.Compression.ZipArchive($fs, [System.IO.Compression.ZipArchiveMode]::Create)
+$base = (Resolve-Path $stage).Path.TrimEnd('\') + '\'
+[void]$za.CreateEntry('user/')   # empty user\ marker: emulator stays portable
+foreach ($f in Get-ChildItem $stage -Recurse -File) {
+    $rel = $f.FullName.Substring($base.Length).Replace('\', '/')
+    [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($za, $f.FullName, $rel, [System.IO.Compression.CompressionLevel]::Optimal)
+}
+$za.Dispose(); $fs.Dispose()
 $hash = (Get-FileHash $zip -Algorithm SHA256).Hash
-"$hash  NHL24Plus.zip" | Set-Content (Join-Path $dist 'NHL24Plus.zip.sha256') -Encoding ascii
+"$hash  $zipName" | Set-Content ($zip + '.sha256') -Encoding ascii
 "{0}  ({1} MB)" -f $zip, [math]::Round((Get-Item $zip).Length / 1MB, 1)
 "SHA256 $hash"
 "Build $build"

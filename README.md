@@ -26,7 +26,7 @@ Play NHL 24 (PS4) on Windows PC, using a custom launcher and optional roster + C
 ## Install
 
 1. Download `NHL24Plus.zip` from [Releases](../../releases).
-2. Extract the whole zip to a folder you can write to (not Program Files).
+2. Extract the whole zip into a new, empty folder you can write to (not Program Files).
 3. Run `launcher.exe` and click **Install game**. Already have the game extracted? Click **Use existing game files** instead and pick its `eboot.bin`. A `game_files` folder next to `launcher.exe` is used automatically.
 4. Optional: click **Install roster + CBA patch**.
 5. Press **Play**.
@@ -36,6 +36,7 @@ Play NHL 24 (PS4) on Windows PC, using a custom launcher and optional roster + C
 - The game still uses the original calendar and schedule.
 - "Sign in required" and EA server popups appear because the game is offline.
 - Some stutter in the first minutes while shaders compile.
+- Stuck at the opening faceoff: turn **Reduce stutter** off in Options, then start the game again.
 - After an update, the first start can sit on "Loading..." for several minutes. Let it finish.
 - Some players occasionally wear black helmets instead of their team colour.
 - Online play is not working.
@@ -45,7 +46,7 @@ Play NHL 24 (PS4) on Windows PC, using a custom launcher and optional roster + C
 
 Join the Discord: https://discord.gg/qFMUzy2NVd
 
-The diagnostics zip can include your Windows user name and folder names, so don't post it publicly.
+In the diagnostics zip, your Windows user name and profile folder name are replaced with `<user>` in the text files. Crash dump files (`.dmp`) can't be cleaned and may still contain them, so only send the zip to people you trust.
 
 ## Building from source
 
@@ -62,7 +63,7 @@ You need Windows 10/11 x64 with:
    `C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /target:winexe /win32icon:NHL24Launcher.ico /resource:bg.jpg,bg.jpg /out:launcher.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Core.dll /r:System.Web.Extensions.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll NHL24Launcher.cs`
 4. Put `launcher.exe` next to `nhl24.exe` and the runtime DLLs (`msvcp140.dll`, `msvcp140_atomic_wait.dll`, `vcruntime140.dll`, `vcruntime140_1.dll`).
 
-The roster pack and default profile (`payload\`) are not in the repository, so a source build has no **Install roster + CBA patch**.
+The roster pack (`payload\`) is not in the repository, so a source build has no **Install roster + CBA patch**.
 
 ## Credits
 

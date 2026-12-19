@@ -128,6 +128,11 @@ public:
         return fsTable[index].name;
     }
 
+    /// Where ExtractFiles() writes this file. Valid after Extract().
+    const std::filesystem::path& GetFilePath(int index) const {
+        return extractPaths.at(fsTable[index].inode);
+    }
+
     u64 GetFileSize(int index) const {
         return IsFile(index) ? static_cast<u64>(iNodeBuf[fsTable[index].inode].Size) : 0;
     }

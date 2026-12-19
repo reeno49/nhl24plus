@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <fstream>
+#include "common/logging/redact.h"
 #include <filesystem>
 #include <iostream>
 #include <memory>
@@ -9,6 +10,8 @@
 #include <span>
 #include <vector>
 #include <CLI/CLI.hpp>
+#include <cstdlib>
+#include <nlohmann/json.hpp>
 #include <SDL3/SDL_messagebox.h>
 #include <fmt/format.h>
 #include <fmt/ranges.h>
@@ -20,11 +23,14 @@
 #include "common/port_version.h"
 #include "common/path_util.h"
 #include "core/debugger.h"
+#include "core/edition.h"
 #include "core/emulator_settings.h"
 #include "core/emulator_state.h"
 #include "core/file_format/pkg_extract.h"
 #include "core/file_sys/fs.h"
 #include "core/ipc/ipc.h"
+#include "core/prepare.h"
+#include "core/restart_host.h"
 #include "core/user_settings.h"
 #include "emulator.h"
 #include "imgui/big_picture/big_picture.h"
@@ -47,6 +53,16 @@ static LONG WINAPI CrashFilter(EXCEPTION_POINTERS* info) {
         return EXCEPTION_CONTINUE_SEARCH;
     }
     const auto dir = Common::FS::GetUserPath(Common::FS::PathType::LogDir);
+    // nhl24plus: dumps live in user\crash, so RecompLauncher's crash report (newest .log of the
+    // log folder) never attaches them. The text summary stays in the log folder.
+    auto crash_dir = Common::FS::GetUserPath(Common::FS::PathType::UserDir) / "crash";
+    {
+        std::error_code ec;
+        std::filesystem::create_directories(crash_dir, ec);
+        if (ec) {
+            crash_dir = dir;
+        }
+    }
     SYSTEMTIME t;
     GetLocalTime(&t);
     const auto stamp = fmt::format("{:04}{:02}{:02}_{:02}{:02}{:02}", t.wYear, t.wMonth, t.wDay,
@@ -66,7 +82,8 @@ static LONG WINAPI CrashFilter(EXCEPTION_POINTERS* info) {
         Common::FS::PathToUTF8String(std::filesystem::path{module_name}.filename()),
         module ? address - reinterpret_cast<uintptr_t>(module) : 0, GetCurrentThreadId(),
         NHL24PLUS_FULL_TITLE);
-    std::ofstream{dir / fmt::format("crash_{}.txt", stamp)} << summary;
+    std::ofstream{dir / fmt::format("crash_{}.txt", stamp)}
+        << Common::Log::Redactor::Instance().Apply(summary);
     LOG_CRITICAL(Debug, "{}", summary);
     Common::Log::Flush();
 
@@ -76,7 +93,7 @@ static LONG WINAPI CrashFilter(EXCEPTION_POINTERS* info) {
     if (const HMODULE dbghelp = LoadLibraryW(L"dbghelp.dll")) {
         if (const auto write_dump = reinterpret_cast<MiniDumpWriteDumpFn>(
                 GetProcAddress(dbghelp, "MiniDumpWriteDump"))) {
-            const auto dump_path = dir / fmt::format("crash_{}.dmp", stamp);
+            const auto dump_path = crash_dir / fmt::format("crash_{}.dmp", stamp);
             const HANDLE file = CreateFileW(dump_path.c_str(), GENERIC_WRITE, 0, nullptr,
                                             CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
             if (file != INVALID_HANDLE_VALUE) {
@@ -97,6 +114,11 @@ int main(int argc, char* argv[]) {
 #ifdef _WIN32
     SetConsoleOutputCP(CP_UTF8);
     SetUnhandledExceptionFilter(CrashFilter);
+
+    // nhl24plus: RecompLauncher's setup step (see core/prepare.h).
+    if (const auto exit_code = Prepare::RunFromCommandLine()) {
+        return *exit_code;
+    }
 #endif
 
 #if defined(__APPLE__) && defined(ARCH_X86_64)
@@ -212,6 +234,15 @@ int main(int argc, char* argv[]) {
                 break;
             }
         }
+        // nhl24plus: set up by --prepare, but the game's folder was moved or deleted since. Without
+        // its finished file RecompLauncher asks for the game again.
+        if (default_game_path.empty() && std::filesystem::remove(user_dir / "prepared.json", ec)) {
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, NHL24PLUS_TITLE,
+                                     "The NHL 24 game files are gone from where they were.\n\nGo "
+                                     "back to RecompLauncher, press Play and set the game up again.",
+                                     nullptr);
+            return -1;
+        }
         if (default_game_path.empty()) {
             SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, NHL24PLUS_TITLE,
                                      "NHL 24 is not installed yet.\n\nOpen launcher.exe and click "
@@ -264,10 +295,57 @@ int main(int argc, char* argv[]) {
 
     LOG_INFO(Debug, "Run: {}", fmt::join(std::span(argv, argc), " "));
 
+    // nhl24plus: user\nhlplus.json holds the launcher options. Each key becomes its NHLPORT_* switch
+    // only when that variable is not already set, so shell/test_settings overrides still win.
+    {
+        const auto cfg = Common::FS::GetUserPath(Common::FS::PathType::UserDir) / "nhlplus.json";
+        std::error_code cfg_ec;
+        if (std::filesystem::exists(cfg, cfg_ec)) {
+            try {
+                std::ifstream in{cfg};
+                const auto j = nlohmann::json::parse(in);
+                const auto apply = [&](const char* key, const char* env) {
+                    if (!j.contains(key)) {
+                        return;
+                    }
+                    const auto& v = j[key];
+                    std::string val;
+                    if (v.is_boolean()) {
+                        val = v.get<bool>() ? "1" : "0";
+                    } else if (v.is_number_integer()) {
+                        val = v.get<long long>() ? "1" : "0";
+                    } else {
+                        LOG_WARNING(Config, "nhlplus.json: '{}' ignored (not true/false)", key);
+                        return;
+                    }
+                    if (const char* cur = std::getenv(env); cur && *cur) {
+                        LOG_INFO(Config, "nhlplus.json: {} ignored, {} already set", key, env);
+                        return;
+                    }
+#ifdef _WIN32
+                    _putenv_s(env, val.c_str());
+#else
+                    setenv(env, val.c_str(), 0);
+#endif
+                    LOG_INFO(Config, "nhlplus.json: {}={} -> {}={}", key, val, env, val);
+                };
+                apply("lock_res", "NHLPORT_LOCK_RES");
+                apply("reduce_stutter", "NHLPORT_SKIP_TARGET_FILL");
+                apply("diag", "NHLPORT_DIAG");
+            } catch (const std::exception& e) {
+                LOG_WARNING(Config, "nhlplus.json unreadable, using defaults: {}", e.what());
+            }
+        }
+    }
+
     IPC::Instance().Init();
 
     // Initialize key manager
     KeyManager::GetInstance()->LoadFromFile();
+
+    // nhl24plus: Stock or NHL24+. Decided before the user list makes its save folders.
+    Edition::Choose(gamePath ? std::filesystem::path{*gamePath}
+                             : std::filesystem::path{default_game_path});
 
     // Load configurations
     EmulatorSettings.Load();
@@ -311,6 +389,7 @@ int main(int argc, char* argv[]) {
     }
 
     // ---- Apply flags ----
+    const bool own_patch_file = patchFile && *patchFile != default_patch_file;
     if (patchFile)
         MemoryPatcher::patch_file = *patchFile;
 
@@ -389,6 +468,24 @@ int main(int argc, char* argv[]) {
         std::error_code ec;
         std::filesystem::remove(
             Common::FS::GetUserPath(Common::FS::PathType::LogDir) / "game_ready.txt", ec);
+    }
+
+    Edition::CheckSaves();
+    Edition::PrepareSaves();
+#ifdef _WIN32
+    if (Edition::MayNeedRestart() && !RestartHost::IsHosted()) {
+        // The game runs in a second process and holds the mutex there.
+        CloseHandle(instance_mutex);
+        Common::Log::Flush();
+        if (const auto exit_code = RestartHost::Run()) {
+            std::quick_exit(*exit_code);
+        }
+        LOG_WARNING(Debug, "Couldn't start a second process, playing in this one");
+        instance_mutex = CreateMutexW(nullptr, TRUE, L"Local\\NHL24PC_Game");
+    }
+#endif
+    if (const auto edition_patch = Edition::PatchFile(); edition_patch && !own_patch_file) {
+        MemoryPatcher::patch_file = Common::FS::PathToUTF8String(*edition_patch);
     }
 
     auto* emulator = Common::Singleton<Core::Emulator>::Instance();

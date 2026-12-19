@@ -9,6 +9,7 @@
 #include <spdlog/details/log_msg.h>
 #include <spdlog/formatter.h>
 #include <spdlog/sinks/base_sink.h>
+#include "common/logging/redact.h"
 
 namespace Common::Log {
 static constexpr unsigned long long UNLIMITED_SIZE = 0;
@@ -33,6 +34,15 @@ protected:
     void sink_it_(const spdlog::details::log_msg& msg) override {
         spdlog::memory_buf_t formatted;
         this->formatter_->format(msg, formatted);
+        {
+            // nhl24plus: the Windows user name never reaches the file.
+            std::string redacted;
+            if (Redactor::Instance().Apply(std::string_view{formatted.data(), formatted.size()},
+                                           redacted)) {
+                formatted.clear();
+                formatted.append(redacted.data(), redacted.data() + redacted.size());
+            }
+        }
 
         if (session_file_helper_.filename().empty()) {
             // always log in the main file, it shouldnt be too big

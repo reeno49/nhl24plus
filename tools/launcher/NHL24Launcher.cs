@@ -21,10 +21,10 @@ class Launcher : Form
     Button play, install, browse, useExisting;
     LinkLabel discord;
     System.Drawing.Image bg;
-    const string AppTitle = "nhl24plus v0.1.1-beta";
+    const string AppTitle = "nhl24plus v0.1.2-beta";
     // Options (launcher_settings.txt). Keys of removed options are ignored on load and never written.
     bool unlocked = true, diag = true;
-    bool skipFill; // "Reduce stutter": off by default, it can leave new render targets empty where the game expects old contents
+    bool skipFill = true; // "Reduce stutter": on by default (back on 2026-12-17), also for settings files without the key; can leave new render targets empty where the game expects old contents
     bool lockRes = true; // on by default, also for settings files without the key
 
     [STAThread]
@@ -433,9 +433,102 @@ class Launcher : Form
         catch { return false; }
     }
 
+    const long NeededBytes = 40L * 1024 * 1024 * 1024;
+
+    [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr LoadLibraryW(string name);
+    [DllImport("kernel32", CharSet = CharSet.Ansi)] static extern IntPtr GetProcAddress(IntPtr module, string proc);
+    [DllImport("kernel32")] static extern bool FreeLibrary(IntPtr module);
+    delegate int VkCreateInstanceFn(IntPtr info, IntPtr alloc, out IntPtr instance);
+    delegate int VkEnumPhysDevFn(IntPtr instance, ref uint count, IntPtr devices);
+    delegate void VkGetPhysPropsFn(IntPtr device, IntPtr props);
+    delegate void VkDestroyInstanceFn(IntPtr instance, IntPtr alloc);
+
+    // Highest Vulkan version any graphics device reports. 0 = no Vulkan driver or no device; -1 = could not tell (never block on that).
+    static int HighestVulkanVersion()
+    {
+        if (IntPtr.Size != 8) return -1;
+        IntPtr lib = IntPtr.Zero, appInfo = IntPtr.Zero, ci = IntPtr.Zero, instance = IntPtr.Zero, devs = IntPtr.Zero, props = IntPtr.Zero;
+        VkDestroyInstanceFn destroy = null;
+        try
+        {
+            lib = LoadLibraryW("vulkan-1.dll");
+            if (lib == IntPtr.Zero) return 0;
+            IntPtr pCreate = GetProcAddress(lib, "vkCreateInstance"), pEnum = GetProcAddress(lib, "vkEnumeratePhysicalDevices"),
+                   pProps = GetProcAddress(lib, "vkGetPhysicalDeviceProperties"), pDestroy = GetProcAddress(lib, "vkDestroyInstance");
+            if (pCreate == IntPtr.Zero || pEnum == IntPtr.Zero || pProps == IntPtr.Zero || pDestroy == IntPtr.Zero) return -1;
+            var create = (VkCreateInstanceFn)Marshal.GetDelegateForFunctionPointer(pCreate, typeof(VkCreateInstanceFn));
+            var enumerate = (VkEnumPhysDevFn)Marshal.GetDelegateForFunctionPointer(pEnum, typeof(VkEnumPhysDevFn));
+            var getProps = (VkGetPhysPropsFn)Marshal.GetDelegateForFunctionPointer(pProps, typeof(VkGetPhysPropsFn));
+            destroy = (VkDestroyInstanceFn)Marshal.GetDelegateForFunctionPointer(pDestroy, typeof(VkDestroyInstanceFn));
+            appInfo = Marshal.AllocHGlobal(48); ci = Marshal.AllocHGlobal(64);
+            for (int i = 0; i < 48; i += 8) Marshal.WriteInt64(appInfo, i, 0);
+            for (int i = 0; i < 64; i += 8) Marshal.WriteInt64(ci, i, 0);
+            Marshal.WriteInt32(appInfo, 0, 0);            // VK_STRUCTURE_TYPE_APPLICATION_INFO
+            Marshal.WriteInt32(appInfo, 44, 0x00403000);  // apiVersion 1.3
+            Marshal.WriteInt32(ci, 0, 1);                 // VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO
+            Marshal.WriteIntPtr(ci, 24, appInfo);
+            if (create(ci, IntPtr.Zero, out instance) != 0 || instance == IntPtr.Zero)
+            {
+                Marshal.WriteInt32(appInfo, 44, 0);       // retry as plain 1.0 so an old loader still lists its devices
+                if (create(ci, IntPtr.Zero, out instance) != 0 || instance == IntPtr.Zero) return 0;
+            }
+            uint count = 0;
+            if (enumerate(instance, ref count, IntPtr.Zero) != 0 || count == 0) return 0;
+            devs = Marshal.AllocHGlobal((int)count * IntPtr.Size);
+            if (enumerate(instance, ref count, devs) < 0) return -1;
+            props = Marshal.AllocHGlobal(2048);
+            int best = 0;
+            for (int i = 0; i < count; i++)
+            {
+                getProps(Marshal.ReadIntPtr(devs, i * IntPtr.Size), props);
+                best = Math.Max(best, Marshal.ReadInt32(props, 0)); // apiVersion is the first member
+            }
+            return best;
+        }
+        catch { return -1; }
+        finally
+        {
+            try { if (instance != IntPtr.Zero && destroy != null) destroy(instance, IntPtr.Zero); } catch { }
+            if (devs != IntPtr.Zero) Marshal.FreeHGlobal(devs);
+            if (props != IntPtr.Zero) Marshal.FreeHGlobal(props);
+            if (appInfo != IntPtr.Zero) Marshal.FreeHGlobal(appInfo);
+            if (ci != IntPtr.Zero) Marshal.FreeHGlobal(ci);
+            if (lib != IntPtr.Zero) FreeLibrary(lib);
+        }
+    }
+
+    // Checks run before the install starts, so it can't fail half way. Returns false after telling the user what is wrong.
+    bool InstallPreflight(string target)
+    {
+        int vk = HighestVulkanVersion();
+        Log("Install preflight: Vulkan " + (vk < 0 ? "unknown" : vk == 0 ? "none" : (vk >> 22) + "." + ((vk >> 12) & 0x3ff) + "." + (vk & 0xfff)));
+        if (vk == 0)
+        {
+            MessageBox.Show(this, "Your PC doesn't seem to have a Vulkan graphics driver, which the game needs.\n\nInstall the latest driver for your graphics card from NVIDIA, AMD or Intel, restart your PC, then try again.", "Install game", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return false;
+        }
+        if (vk > 0 && vk < 0x00403000)
+        {
+            MessageBox.Show(this, "Your graphics card or driver is too old for this game. It needs Vulkan 1.3, and yours only supports " + (vk >> 22) + "." + ((vk >> 12) & 0x3ff) + ".\n\nUpdate your graphics driver from NVIDIA, AMD or Intel and try again. If it still says this, your graphics card can't run the game.", "Install game", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return false;
+        }
+        try
+        {
+            var drive = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(target)));
+            if (drive.AvailableFreeSpace < NeededBytes)
+            {
+                MessageBox.Show(this, "There isn't enough free disk space to install the game.\n\nIt needs about 40 GB free on drive " + drive.Name + ", and there is " + Math.Round(drive.AvailableFreeSpace / (1024.0 * 1024 * 1024), 1) + " GB.\n\nFree up some space, or move this launcher folder to a drive with more room, then try again.", "Install game", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return false;
+            }
+        }
+        catch { }
+        return true;
+    }
+
     void InstallGame()
     {
         if (!Ready()) return;
+        if (!InstallPreflight(GameFilesDir())) return;
         string baseFile;
         using (var dlg = new OpenFileDialog { Title = "Select the NHL 24 base game package (v1.00)", Filter = "PS4 package (*.pkg)|*.pkg" })
         {
@@ -448,16 +541,6 @@ class Launcher : Form
             return;
         }
         string target = GameFilesDir();
-        try
-        {
-            var drive = new DriveInfo(Path.GetPathRoot(target));
-            if (drive.AvailableFreeSpace < 40L * 1024 * 1024 * 1024)
-            {
-                MessageBox.Show("About 40 GB of free space is needed on " + drive.Name + ".");
-                return;
-            }
-        }
-        catch { }
         string msg = "Install the game from:\n" + baseFile + "\n\nInto: " + target;
         if (MessageBox.Show(msg, "Install game", MessageBoxButtons.OKCancel) != DialogResult.OK) return;
         install.Enabled = false;
@@ -828,19 +911,26 @@ class Launcher : Form
     string ProfileDir()
     {
         string r = RosterDir();
-        return r == null ? null : Path.Combine(Path.GetDirectoryName(r), "Profile0");
+        if (r != null) return Path.Combine(Path.GetDirectoryName(r), "Profile0");
+        string home = Path.Combine(gameDir, "user", "home");
+        if (!Directory.Exists(home)) return null;
+        foreach (var u in Directory.GetDirectories(home))
+        {
+            string sd = Path.Combine(u, "savedata");
+            if (!Directory.Exists(sd)) continue;
+            foreach (var t in Directory.GetDirectories(sd, "CUSA*"))
+            {
+                string pd = Path.Combine(t, "Profile0");
+                if (Directory.Exists(pd)) return pd;
+            }
+        }
+        return null;
     }
 
-    bool SeedProfile(string backupDir)
+    bool HasProfile()
     {
-        string src = Path.Combine(PayloadDir(), "profile");
         string pd = ProfileDir();
-        if (pd == null || !File.Exists(Path.Combine(src, "DATA")) || !File.Exists(Path.Combine(src, "INDEX"))) return false;
-        string bk = Path.Combine(backupDir, "profile");
-        Directory.CreateDirectory(bk);
-        File.WriteAllText(Path.Combine(bk, "created.txt"), pd);
-        CopyDir(src, pd, "");
-        return true;
+        return pd != null && File.Exists(Path.Combine(pd, "DATA")) && File.Exists(Path.Combine(pd, "INDEX"));
     }
 
     string ActivateRoster(string backupDir)
@@ -859,6 +949,22 @@ class Launcher : Form
         return "active";
     }
 
+    // Game ID (CUSA37933 or CUSA37934) from param.sfo; falls back to CUSA37933 if unreadable.
+    string TitleId()
+    {
+        try
+        {
+            string eboot = File.Exists(GamePathFile()) ? File.ReadAllText(GamePathFile()).Trim() : "";
+            if (eboot.Length > 0)
+            {
+                string id = SfoString(Path.Combine(Path.GetDirectoryName(eboot), "sce_sys", "param.sfo"), "TITLE_ID");
+                if (id != null && System.Text.RegularExpressions.Regex.IsMatch(id, @"^CUSA\d{5}$")) return id;
+            }
+        }
+        catch { }
+        return "CUSA37933";
+    }
+
     string NewRosterDir()
     {
         string home = Path.Combine(gameDir, "user", "home");
@@ -868,14 +974,7 @@ class Launcher : Form
             var users = Directory.GetDirectories(home);
             if (users.Length > 0) user = Path.GetFileName(users[0]);
         }
-        string title = "CUSA37933";
-        try
-        {
-            string sfo = Path.Combine(Path.GetDirectoryName(File.ReadAllText(GamePathFile()).Trim()), "sce_sys", "param.sfo");
-            var m = System.Text.RegularExpressions.Regex.Match(System.Text.Encoding.GetEncoding(28591).GetString(File.ReadAllBytes(sfo)), @"CUSA\d{5}");
-            if (m.Success) title = m.Value;
-        }
-        catch { }
+        string title = TitleId();
         return Path.Combine(home, user, "savedata", title, "RosterCustom0");
     }
 
@@ -901,9 +1000,19 @@ class Launcher : Form
         string dest = RosterDir();
         bool created = dest == null;
         if (created) dest = NewRosterDir();
-        string msg = "This replaces your current roster and installs the matching CBA patch. Your current files are backed up first. Continue?";
+        string msg = "Install the new roster and salary cap rules?\n\nYour Franchise saves will be removed. A backup is kept.";
         if (MessageBox.Show(msg, "Install roster", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
         string backup = NewBackup();
+        // 2026-12-18: Franchise saves (BeAGM*) are backed up and removed; the profile is kept and switched to the roster below.
+        string titleDir = Path.GetDirectoryName(dest);
+        string sb = Path.Combine(backup, "savedata");
+        foreach (var d in Directory.Exists(titleDir) ? Directory.GetDirectories(titleDir) : new string[0])
+        {
+            string n = Path.GetFileName(d);
+            if (!n.StartsWith("BeAGM")) continue;
+            CopyDir(d, Path.Combine(sb, n), null);
+            Directory.Delete(d, true);
+        }
         string b = Path.Combine(backup, "roster");
         Directory.CreateDirectory(b);
         if (created)
@@ -923,17 +1032,20 @@ class Launcher : Form
         Directory.CreateDirectory(Path.GetDirectoryName(PatchFile()));
         File.Copy(srcPatch, PatchFile(), true);
         string status = ActivateRoster(backup);
-        if (status == "nodata" && SeedProfile(backup)) status = "active";
         string note;
-        if (status == "active") note = "The roster is active.";
-        else if (status == "nodata")
+        if (status == "active")
+        {
+            if (File.Exists(PendingFile())) File.Delete(PendingFile());
+            note = "Done! Press Play.";
+        }
+        else if (status == "nodata") // no profile yet: switched on when the game closes after its first run
         {
             File.WriteAllText(PendingFile(), "1");
-            note = "The game has not created your profile yet. Start the game once (the normal first-run setup runs) and the roster switches on when you close it.";
+            note = "Done! Start the game once and close it. The new roster turns on after that.";
         }
-        else note = "The roster is installed, but your profile could not be switched to it (" + status + "). Choose Custom Roster in the game's roster menu.";
-        Log("Roster installed, status=" + status + ", backup=" + backup);
-        MessageBox.Show("Roster and CBA patch installed.\n\n" + note + "\n\nBackup: " + backup);
+        else note = "Done! In the game's Rosters menu, pick the custom roster.";
+        Log("Roster installed, status=" + status + ", Franchise saves removed, backup=" + backup);
+        MessageBox.Show(note, "Install roster");
     }
 
     void Restore()
@@ -947,6 +1059,7 @@ class Launcher : Form
         if (MessageBox.Show("Restore the most recent backup (" + Path.GetFileName(b) + ")?", "Restore", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
         string r = Path.Combine(b, "roster"), p = Path.Combine(b, "patches", "nhl24.xml");
         string createdMarker = Path.Combine(r, "created.txt");
+        string titleDir = RosterDir() != null ? Path.GetDirectoryName(RosterDir()) : (File.Exists(createdMarker) ? Path.GetDirectoryName(File.ReadAllText(createdMarker).Trim()) : null);
         if (File.Exists(createdMarker))
         {
             string made = File.ReadAllText(createdMarker).Trim();
@@ -965,6 +1078,16 @@ class Launcher : Form
         else if (Directory.Exists(pr) && ProfileDir() != null)
             foreach (var f in new[] { "DATA", "INDEX" })
                 if (File.Exists(Path.Combine(pr, f))) File.Copy(Path.Combine(pr, f), Path.Combine(ProfileDir(), f), true);
+        string sb = Path.Combine(b, "savedata"); // Franchise saves removed by Install roster (2026-12-18)
+        if (Directory.Exists(sb) && titleDir != null)
+        {
+            foreach (var d in Directory.Exists(titleDir) ? Directory.GetDirectories(titleDir) : new string[0])
+            {
+                string n = Path.GetFileName(d);
+                if (n.StartsWith("BeAGM") || Directory.Exists(Path.Combine(sb, n))) Directory.Delete(d, true);
+            }
+            foreach (var d in Directory.GetDirectories(sb)) CopyDir(d, Path.Combine(titleDir, Path.GetFileName(d)), null);
+        }
         if (File.Exists(PendingFile())) File.Delete(PendingFile());
         if (File.Exists(p)) File.Copy(p, PatchFile(), true);
         Directory.Delete(b, true);
@@ -1052,7 +1175,20 @@ class Launcher : Form
                 if (d != null && d.ContainsKey("user_id") && Convert.ToInt32(d["user_id"]) == 1000 && d.ContainsKey("user_name"))
                     return Convert.ToString(d["user_name"]);
             }
-        return "shadPS4";
+        return DefaultUserName;
+    }
+
+    const string DefaultUserName = "NHL24Plus";
+
+    // Our default user name instead of the emulator's "shadPS4" (2026-12-18). A name the player picked is kept.
+    void EnsureUserName()
+    {
+        try
+        {
+            string cur = File.Exists(UsersPath()) ? ReadProfileName() : null;
+            if (cur == null || cur == "shadPS4") { WriteProfileName(DefaultUserName); Log("User name set to " + DefaultUserName); }
+        }
+        catch (Exception ex) { Log("Could not set user name: " + ex.Message); }
     }
 
     void WriteProfileName(string name)
@@ -1064,7 +1200,7 @@ class Launcher : Form
             list = new ArrayList();
             for (int k = 0; k < 4; k++)
                 list.Add(new Dictionary<string, object> {
-                    { "user_id", 1000 + k }, { "user_name", k == 0 ? "shadPS4" : "shadPS4-" + (k + 1) }, { "user_color", k + 1 },
+                    { "user_id", 1000 + k }, { "user_name", k == 0 ? DefaultUserName : DefaultUserName + "-" + (k + 1) }, { "user_color", k + 1 },
                     { "player_index", k + 1 }, { "shadnet_npid", "" }, { "shadnet_password", "" }, { "shadnet_token", "" },
                     { "shadnet_email", "" }, { "shadnet_enabled", false }, { "np_country", "us" }, { "np_language", "en" },
                     { "np_age", 30 }, { "np_date_of_birth", "1994-01-01" } });
@@ -1074,6 +1210,8 @@ class Launcher : Form
         {
             var d = o as Dictionary<string, object>;
             if (d != null && d.ContainsKey("user_id") && Convert.ToInt32(d["user_id"]) == 1000) d["user_name"] = name;
+            else if (d != null && d.ContainsKey("user_name") && Convert.ToString(d["user_name"]).StartsWith("shadPS4-"))
+                d["user_name"] = DefaultUserName + Convert.ToString(d["user_name"]).Substring(7);
         }
         Directory.CreateDirectory(Path.GetDirectoryName(UsersPath()));
         File.WriteAllText(UsersPath(), new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Serialize(root));
@@ -1233,8 +1371,110 @@ class Launcher : Form
         catch (Exception ex) { MessageBox.Show("Could not save diagnostics: " + ex.Message); }
     }
 
+    // Replaces the Windows user name and user-profile folder name with <user> in text that goes into the diagnostics zip.
+    class Redactor
+    {
+        readonly List<string[]> paths = new List<string[]>(); // {full profile path variant, replacement}
+        readonly System.Text.RegularExpressions.Regex names;
+        readonly string[] probes;
+        public Redactor()
+        {
+            var probe = new List<string>();
+            string prof = "";
+            try { prof = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile); } catch { }
+            var nameSet = new List<string>();
+            string un = ""; try { un = Environment.UserName; } catch { }
+            if (!string.IsNullOrEmpty(prof))
+            {
+                string leaf = Path.GetFileName(prof.TrimEnd('\\', '/'));
+                string parent = prof.Substring(0, prof.TrimEnd('\\', '/').Length - leaf.Length);
+                foreach (var v in new[] { prof, prof.Replace('\\', '/'), prof.Replace("\\", "\\\\") })
+                {
+                    string vp = v.TrimEnd('\\', '/');
+                    string vparent = vp.Substring(0, vp.Length - (vp.Length - Math.Max(vp.LastIndexOf('\\'), vp.LastIndexOf('/')) - 1));
+                    paths.Add(new[] { vp, vparent + "<user>" });
+                    probe.Add(vp);
+                }
+                if (leaf.Length > 0) nameSet.Add(leaf);
+            }
+            if (un.Length > 0) nameSet.Add(un);
+            var good = new List<string>();
+            foreach (var n in nameSet)
+                if (n.Length >= 3 && !good.Exists(x => string.Equals(x, n, StringComparison.OrdinalIgnoreCase))) good.Add(n);
+            if (good.Count > 0)
+            {
+                names = new System.Text.RegularExpressions.Regex("(?<![A-Za-z0-9<])(" + string.Join("|", good.Select(System.Text.RegularExpressions.Regex.Escape).ToArray()) + ")(?![A-Za-z0-9>])",
+                    System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+                probe.AddRange(good);
+            }
+            probes = probe.ToArray();
+        }
+        public string Apply(string line)
+        {
+            if (string.IsNullOrEmpty(line)) return line;
+            bool hit = false;
+            foreach (var pr in probes) if (line.IndexOf(pr, StringComparison.OrdinalIgnoreCase) >= 0) { hit = true; break; }
+            if (!hit) return line;
+            foreach (var pp in paths)
+            {
+                int at;
+                while ((at = line.IndexOf(pp[0], StringComparison.OrdinalIgnoreCase)) >= 0)
+                    line = line.Substring(0, at) + pp[1] + line.Substring(at + pp[0].Length);
+            }
+            return names == null ? line : names.Replace(line, "<user>");
+        }
+    }
+
+    static readonly string[] RedactExt = { ".txt", ".log", ".json", ".xml", ".ini", ".csv", ".old", ".cfg" };
+
+    static void CopyRedacted(string src, string dst, Redactor red)
+    {
+        using (var i = new FileStream(src, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        using (var r = new StreamReader(i))
+        using (var w = new StreamWriter(dst))
+        {
+            string line;
+            while ((line = r.ReadLine()) != null) w.WriteLine(red.Apply(line));
+        }
+    }
+
+    // Counts the distinct "_hang.st.dat" files the game created (EA error-report hang files) across the game logs.
+    int CountHangReports()
+    {
+        var seen = new HashSet<string>();
+        try
+        {
+            string logDir = Path.Combine(UserDir(), "log");
+            if (!Directory.Exists(logDir)) return 0;
+            var rx = new System.Text.RegularExpressions.Regex(@"open: path = (.*_hang\.st\.dat) flags = 0x([0-9a-fA-F]+)");
+            foreach (var file in Directory.GetFiles(logDir, "shad_log*.txt"))
+            {
+                try
+                {
+                    using (var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    using (var r = new StreamReader(fs))
+                    {
+                        string line;
+                        while ((line = r.ReadLine()) != null)
+                        {
+                            if (line.IndexOf("_hang.st.dat", StringComparison.Ordinal) < 0) continue;
+                            var m = rx.Match(line);
+                            if (!m.Success) continue;
+                            int flags; if (!int.TryParse(m.Groups[2].Value, System.Globalization.NumberStyles.HexNumber, null, out flags)) continue;
+                            if ((flags & 0x200) != 0) seen.Add(m.Groups[1].Value); // O_CREAT
+                        }
+                    }
+                }
+                catch { }
+            }
+        }
+        catch { }
+        return seen.Count;
+    }
+
     void BuildReport(string dest, string note, string mode)
     {
+        var red = new Redactor();
         string tmp = Path.Combine(Path.GetTempPath(), "nhl24plus_diag_" + Guid.NewGuid().ToString("N"));
         try
         {
@@ -1242,7 +1482,12 @@ class Launcher : Form
             var missing = new List<string>();
             Action<string, string> grab = (src, name) =>
             {
-                try { if (File.Exists(src)) CopyShared(src, Path.Combine(tmp, name)); else missing.Add(name); }
+                try
+                {
+                    if (!File.Exists(src)) missing.Add(name);
+                    else if (Array.IndexOf(RedactExt, Path.GetExtension(src).ToLowerInvariant()) >= 0) CopyRedacted(src, Path.Combine(tmp, name), red);
+                    else CopyShared(src, Path.Combine(tmp, name));
+                }
                 catch (Exception ex) { missing.Add(name + " (" + ex.Message + ")"); }
             };
             string logDir = Path.Combine(UserDir(), "log");
@@ -1252,7 +1497,7 @@ class Launcher : Form
                     string ext = Path.GetExtension(file).ToLowerInvariant();
                     if (ext == ".txt" || ext == ".log")
                     {
-                        try { HeadTail(file, Path.Combine(tmp, "log_" + Path.GetFileName(file)), 200, 3000); }
+                        try { HeadTail(file, Path.Combine(tmp, "log_" + Path.GetFileName(file)), 200, 3000, red); }
                         catch (Exception ex) { missing.Add("log_" + Path.GetFileName(file) + " (" + ex.Message + ")"); }
                     }
                     else if (new FileInfo(file).Length < 200L * 1024 * 1024) grab(file, "log_" + Path.GetFileName(file));
@@ -1265,6 +1510,7 @@ class Launcher : Form
             grab(LogPath() + ".old", "launcher.log.old");
 
             var info = ReportHeader();
+            info.Insert(info.Count - 1, "hang reports: " + CountHangReports());
             info.Add("");
             info.Add("Version: " + AppTitle);
             info.Add("Launcher build: " + BuildId());
@@ -1292,8 +1538,16 @@ class Launcher : Form
             info.Add("CPU cores: " + Environment.ProcessorCount);
             info.Add("Created: " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
             if (missing.Count > 0) info.Add("Not found: " + string.Join(", ", missing.ToArray()));
-            File.WriteAllLines(Path.Combine(tmp, "info.txt"), info.ToArray());
-            File.WriteAllLines(Path.Combine(tmp, "user-note.txt"), new[] { "Game mode: " + mode, "What happened:", note.Length > 0 ? note : "(left empty)" });
+            info.Add("");
+            info.Add("--- " + SettingsFile + " ---");
+            try
+            {
+                string sp = SettingsPath();
+                if (sp != null && File.Exists(sp)) info.AddRange(File.ReadAllLines(sp)); else info.Add("(none saved yet: defaults in use)");
+            }
+            catch (Exception ex) { info.Add("(could not read: " + ex.Message + ")"); }
+            File.WriteAllLines(Path.Combine(tmp, "info.txt"), info.Select(l => red.Apply(l)).ToArray());
+            File.WriteAllLines(Path.Combine(tmp, "user-note.txt"), new[] { "Game mode: " + mode, "What happened:", note.Length > 0 ? red.Apply(note) : "(left empty)" });
 
             if (File.Exists(dest)) File.Delete(dest);
             System.IO.Compression.ZipFile.CreateFromDirectory(tmp, dest);
@@ -1310,7 +1564,7 @@ class Launcher : Form
         };
         f.Controls.Add(new Label
         {
-            Text = "The zip holds logs and crash files. They can include your Windows user name, folder names and PC details, so only send it to someone you trust and don't post it publicly.",
+            Text = "The zip holds logs and crash files. Your Windows user name and profile folder name are replaced with <user> in the text files, but crash dump files (.dmp) can't be cleaned, and PC details are included, so only send it to someone you trust.",
             Left = 12, Top = 10, Width = 416, Height = 54
         });
         f.Controls.Add(new Label { Text = "Game mode:", Left = 12, Top = 72, Width = 90 });
@@ -1333,7 +1587,7 @@ class Launcher : Form
         return go;
     }
 
-    static void HeadTail(string src, string dst, int head, int tail)
+    static void HeadTail(string src, string dst, int head, int tail, Redactor red)
     {
         var first = new List<string>();
         var last = new Queue<string>();
@@ -1345,6 +1599,7 @@ class Launcher : Form
             while ((line = r.ReadLine()) != null)
             {
                 total++;
+                line = red.Apply(line);
                 if (first.Count < head) { first.Add(line); continue; }
                 last.Enqueue(line);
                 if (last.Count > tail) last.Dequeue();
@@ -1400,7 +1655,7 @@ class Launcher : Form
 
     string LaunchOptions()
     {
-        var o = "display=" + displayMode + " unlocked=" + unlocked + " diag=" + diag + " skipfill=" + skipFill + " lockres=" + lockRes;
+        var o = "display=" + displayMode + " unlocked=" + unlocked + " diag=" + diag + " reduce_stutter=" + skipFill + " lockres=" + lockRes;
         try
         {
             string ts = Path.Combine(Root(), "test_settings.txt");
@@ -1720,9 +1975,166 @@ class Launcher : Form
         f.ShowDialog(this);
     }
 
+    // True when the shader/pipeline cache is on but empty or missing, so this start compiles everything from scratch.
+    bool ColdShaderCache()
+    {
+        try
+        {
+            if (!Cfg("Vulkan", "pipeline_cache_enabled", true)) return false; // cache off: every start is cold, don't nag
+            string cache = Path.Combine(UserDir(), "cache");
+            if (!Directory.Exists(cache)) return true;
+            foreach (var f in Directory.EnumerateFiles(cache, "*.spv", SearchOption.AllDirectories)) return false;
+            return true;
+        }
+        catch { return false; }
+    }
+
+    // Small non-blocking notice (no focus steal, closes itself or on click) so it stays visible over the game window.
+    void ShowColdCacheNotice()
+    {
+        var f = new NoActivateForm
+        {
+            FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual, TopMost = true, ShowInTaskbar = false,
+            BackColor = System.Drawing.Color.FromArgb(32, 32, 32), ClientSize = new System.Drawing.Size(460, 74)
+        };
+        var wa = Screen.PrimaryScreen.WorkingArea;
+        f.Location = new System.Drawing.Point(wa.Left + (wa.Width - f.Width) / 2, wa.Bottom - f.Height - 24);
+        var lbl = new Label
+        {
+            Text = "First launch compiles shaders. Expect freezing for a few minutes. Don't close the game.",
+            Left = 14, Top = 10, Width = 432, Height = 54, ForeColor = System.Drawing.Color.White, BackColor = System.Drawing.Color.Transparent,
+            Font = new System.Drawing.Font("Segoe UI", 10.5f), TextAlign = System.Drawing.ContentAlignment.MiddleCenter
+        };
+        f.Controls.Add(lbl);
+        f.Paint += (o, e) => { using (var pen = new System.Drawing.Pen(System.Drawing.Color.FromArgb(120, 255, 255, 255))) e.Graphics.DrawRectangle(pen, 0, 0, f.ClientSize.Width - 1, f.ClientSize.Height - 1); };
+        EventHandler close = (o, e) => { try { f.Close(); } catch { } };
+        f.Click += close; lbl.Click += close;
+        var t = new System.Windows.Forms.Timer { Interval = 45000 };
+        t.Tick += (o, e) => { t.Stop(); t.Dispose(); close(o, e); };
+        f.FormClosed += (o, e) => { t.Stop(); t.Dispose(); f.Dispose(); };
+        f.Show();
+        t.Start();
+    }
+
+    class NoActivateForm : Form
+    {
+        protected override bool ShowWithoutActivation { get { return true; } }
+        protected override CreateParams CreateParams
+        {
+            get { var cp = base.CreateParams; cp.ExStyle |= 0x08000000 | 0x80; return cp; } // WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
+        }
+    }
+
+    // Saves made on one game version crash Franchise on another (1.00 saves on 1.60: null read in the game, 2026-12-18).
+    // user\saves_version.txt remembers the version the saves belong to; on a change the saves are backed up and reset.
+    static string SfoString(string sfo, string key)
+    {
+        try
+        {
+            byte[] d = File.ReadAllBytes(sfo);
+            if (d.Length < 0x14 || d[1] != (byte)'P' || d[2] != (byte)'S' || d[3] != (byte)'F') return null;
+            int keys = BitConverter.ToInt32(d, 0x08), data = BitConverter.ToInt32(d, 0x0C), n = BitConverter.ToInt32(d, 0x10);
+            for (int i = 0; i < n; i++)
+            {
+                int e = 0x14 + 16 * i;
+                int ko = keys + BitConverter.ToUInt16(d, e);
+                int ke = Array.IndexOf(d, (byte)0, ko);
+                if (System.Text.Encoding.ASCII.GetString(d, ko, ke - ko) != key) continue;
+                int len = BitConverter.ToInt32(d, e + 4), off = data + BitConverter.ToInt32(d, e + 12);
+                return System.Text.Encoding.UTF8.GetString(d, off, len).TrimEnd('\0').Trim();
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    string GameVersion()
+    {
+        string eboot = File.Exists(GamePathFile()) ? File.ReadAllText(GamePathFile()).Trim() : "";
+        if (eboot.Length == 0) return null;
+        string dir = Path.GetDirectoryName(eboot);
+        string up = Path.Combine(dir + "-UPDATE", "sce_sys", "param.sfo");
+        return SfoString(File.Exists(up) ? up : Path.Combine(dir, "sce_sys", "param.sfo"), "APP_VER");
+    }
+
+    List<string> GameSaveDirs()
+    {
+        var r = new List<string>();
+        if (!Directory.Exists(HomeDir())) return r;
+        foreach (var u in Directory.GetDirectories(HomeDir()))
+        {
+            string t = Path.Combine(u, "savedata", TitleId());
+            if (Directory.Exists(t) && Directory.GetFileSystemEntries(t).Length > 0) r.Add(t);
+        }
+        return r;
+    }
+
+    // 1.60 is not supported yet (2026-12-18: our roster crashes Franchise on 1.60). Offer to switch the update off.
+    bool UpdateCheck()
+    {
+        string eboot = File.Exists(GamePathFile()) ? File.ReadAllText(GamePathFile()).Trim() : "";
+        if (eboot.Length == 0) return true;
+        string up = Path.GetDirectoryName(eboot) + "-UPDATE";
+        if (!Directory.Exists(up)) return true;
+        string ver = GameVersion() ?? "?";
+        var res = MessageBox.Show(this,
+            "Your game has the " + ver + " update. It isn't supported yet (Franchise crashes).\n\nTurn the update off?",
+            "Game update", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+        if (res != DialogResult.Yes) return true;
+        try
+        {
+            string off = up + ".off";
+            if (Directory.Exists(off)) off += "_" + DateTime.Now.ToString("yyyyMMdd_HHmmss");
+            Directory.Move(up, off);
+            Log("Update turned off: " + up + " -> " + off);
+        }
+        catch (Exception ex) { MessageBox.Show("Could not turn the update off: " + ex.Message); return false; }
+        return true;
+    }
+
+    bool SavesVersionCheck()
+    {
+        string cur = GameVersion();
+        if (cur == null) return true;
+        string stampFile = Path.Combine(UserDir(), "saves_version.txt");
+        string stamp = File.Exists(stampFile) ? File.ReadAllText(stampFile).Trim() : null;
+        var saves = GameSaveDirs();
+        if (saves.Count == 0 || stamp == cur)
+        {
+            if (stamp != cur) { Directory.CreateDirectory(UserDir()); File.WriteAllText(stampFile, cur); }
+            return true;
+        }
+        string old = stamp ?? "old version";
+        var res = MessageBox.Show(this,
+            "The game was updated (" + old + " to " + cur + ").\n\nYour old saves don't work with it. Start fresh?\n\nA backup is kept.",
+            "Game updated", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+        if (res == DialogResult.Cancel) return false;
+        if (res == DialogResult.Yes)
+        {
+            try
+            {
+                string bdir = Path.Combine(gameDir, "launcher_backups");
+                Directory.CreateDirectory(bdir);
+                string zip = Path.Combine(bdir, "saves_v" + (stamp ?? "old").Replace('.', '_') + "_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".zip");
+                System.IO.Compression.ZipFile.CreateFromDirectory(HomeDir(), zip, System.IO.Compression.CompressionLevel.Optimal, true);
+                foreach (var t in saves) Directory.Delete(t, true);
+                Log("Game version " + old + " -> " + cur + ": saves backed up to " + zip + " and reset");
+                MessageBox.Show(this, "Done. If you use the custom roster, install it again after this game session.");
+            }
+            catch (Exception ex) { MessageBox.Show("Could not back up the saves, nothing was removed: " + ex.Message); return false; }
+        }
+        else Log("Game version " + old + " -> " + cur + ": user kept the old saves");
+        File.WriteAllText(stampFile, cur);
+        return true;
+    }
+
     void Play()
     {
         if (!Save()) return;
+        if (!UpdateCheck()) return;
+        EnsureUserName();
+        if (File.Exists(PendingFile()) && ActivateRoster(null) == "active") File.Delete(PendingFile());
+        if (!SavesVersionCheck()) return;
         var psi = new ProcessStartInfo(Path.Combine(gameDir, "nhl24.exe"))
         {
             WorkingDirectory = gameDir,
@@ -1748,7 +2160,6 @@ class Launcher : Form
                 var kv = t.Split(new[] { '=' }, 2);
                 if (kv.Length == 2) psi.EnvironmentVariables[kv[0].Trim()] = kv[1];
             }
-        if (File.Exists(PendingFile()) && ActivateRoster(null) == "active") File.Delete(PendingFile());
         Hide();
         ShowSplash();
         Log("Play: " + LaunchOptions());
