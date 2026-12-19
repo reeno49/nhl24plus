@@ -62,7 +62,7 @@ The defaults are meant to work for most PCs. If you are unsure, leave them.
 - The game works on **1.00** (recommended). Set it up with no update.
 - You can add the optional **1.60 update** .pkg in Easy Setup. It plays as **Stock only**: the NHL24+ roster and cap rules don't work with 1.60 yet, so that edition is off.
 - Your saves are copied to `user\save_backups` before the version changes.
-- To go back to 1.00, run Easy Setup again with the update left empty.
+- To go back to 1.00 (there is no undo button yet): close the game, open the install folder and rename the folder `game_files-UPDATE` to `game_files-UPDATE.off`. Nothing is deleted, and your saves are kept. The 1.60 update is new in this version and counts as experimental.
 
 ## Saves and backups
 

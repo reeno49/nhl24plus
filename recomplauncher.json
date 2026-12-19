@@ -31,7 +31,7 @@
     {
       "id": "update",
       "label": "Optional: the NHL 24 update, version 1.60 (.pkg)",
-      "help": "Leave this empty to play version 1.00 (recommended for now). With the update the game is version 1.60, but the NHL24+ roster and salary cap rules don't work with 1.60 yet, so you get the stock game. We are working on it. Your saves are copied to the save_backups folder before the version changes. To go back to 1.00, set up again with this empty. Needs about 7 GB free. Only works with a game installed from its .pkg.",
+      "help": "Leave this empty to play version 1.00 (recommended for now). With the update the game is version 1.60, but the NHL24+ roster and salary cap rules don't work with 1.60 yet, so you get the stock game. We are working on it. Your saves are copied to the save_backups folder before the version changes. This version has no undo button yet: to go back to 1.00, close the game and rename the folder game_files-UPDATE to game_files-UPDATE.off in the install folder. Needs about 7 GB free. Only works with a game installed from its .pkg.",
       "role": "update",
       "optional": true,
       "formats": [

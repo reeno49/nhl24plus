@@ -11,6 +11,7 @@
 ## Known issues
 - Stuck at the opening faceoff: turn **Reduce stutter** off
 - NHL24+ roster and salary cap don't work with 1.60 yet
+- The 1.60 update is experimental. There is no undo button yet: to go back to 1.00, close the game and rename the folder `game_files-UPDATE` to `game_files-UPDATE.off` in the install folder
 - First start of NHL24+ with a new profile asks for a restart
 - Online play is not working; Windows may warn about the unsigned download
 
