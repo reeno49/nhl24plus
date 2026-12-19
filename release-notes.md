@@ -3,7 +3,7 @@
 ## What is new
 - Install from RecompLauncher with Easy Setup: pick your NHL 24 .pkg or an extracted folder
 - Settings page in RecompLauncher (display, frame rate, language, volume, fixes)
-- **Stock** and **NHL24+** editions in one install, each with its own saves. Switch in Settings.
+- **Stock** and **NHL24+** (updated rosters) editions in one install, each with its own saves. Setup asks "Start with updated rosters?" (off = Stock). Switch any time in Settings.
 - Optional 1.60 update (Stock only for now). Saves are copied before the version changes.
 - Easier bug reports: send the newest `.log` from "Open logs folder". Your Windows user name is hidden.
 - Fix for the freeze in replays, also on 1.60

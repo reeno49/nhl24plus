@@ -67,7 +67,18 @@
     "done": [
       "{install}/user/prepared.json"
     ],
-    "keeps_copy": true
+    "keeps_copy": true,
+    "options": [
+      {
+        "id": "updated_rosters",
+        "label": "Start with updated rosters?",
+        "note": "Gives you the NHL 24+ rosters and salary cap rules for a new season. Leave it off for the original rosters. You can change this later in settings. Not with the 1.60 update: NHL24+ rosters don't work with 1.60 yet, so the game runs the original rosters whatever you pick.",
+        "args": [
+          "--updated-rosters"
+        ],
+        "default": false
+      }
+    ]
   },
   "config": [
     {
@@ -126,8 +137,8 @@
   "settings": [
     {
       "id": "edition",
-      "label": "Edition",
-      "help": "Stock is the original game. NHL24+ has the new 2026-27 rosters and salary cap rules. Each keeps its own saves, so you can switch any time and nothing is lost. The NHL24+ roster and salary cap rules don't work with game version 1.60 yet, so you get the stock game. We are working on it.",
+      "label": "Rosters",
+      "help": "Stock has the original rosters. NHL24+ has the updated rosters (new 2026-27 season) and new salary cap rules. Each keeps its own saves, so you can switch any time and nothing is lost. NHL24+ doesn't work with game version 1.60 yet: you get the original rosters there.",
       "group": "EDITION",
       "in": "nhl",
       "choices": [

@@ -11,7 +11,7 @@ Play **NHL 24 (PS4) on a Windows PC**. NHL 24+ runs the game through a customize
 ## What you get
 
 - Easy install from your own NHL 24 file (or a folder you already extracted)
-- Two ways to play, one install: **Stock** (the game as it is) or **NHL24+** (updated roster, contracts and salary cap). Each keeps its own saves.
+- Two ways to play, one install: **Stock** (the game as it is) or **NHL24+** (updated rosters, contracts and salary cap). Each keeps its own saves.
 - Smooth play: unlocked frame rate, shader cache, fixes for freezes in replays
 - A simple Settings page in RecompLauncher
 - Bug reports that are easy to send
@@ -38,7 +38,8 @@ Don't see a dialog or a button? Update RecompLauncher first.
 
 Open the game's Settings in RecompLauncher. The main ones:
 
-- **Edition**: Stock or NHL24+ (Stock is the default)
+- **Rosters**: Stock (original rosters, the default) or NHL24+ (updated rosters)
+- **Setup question**: "Start with updated rosters?" is asked once when you set up. Off = Stock. It only sets the starting choice: setting up again with the same answer never changes what you picked in Settings.
 - **Display mode**, **Window size**, **V-Sync**
 - **Unlocked frame rate**: on by default (turn it off for a steady 60)
 - **Language**, **Volume**, **Confirm button** (X or Circle)
@@ -52,7 +53,7 @@ The defaults are meant to work for most PCs. If you are unsure, leave them.
 ## Stock and NHL24+
 
 - **Stock** is the original game.
-- **NHL24+** adds the updated roster, contracts and salary cap (Franchise starts with a 104M cap).
+- **NHL24+** adds the updated rosters, contracts and salary cap (Franchise starts with a 104M cap).
 - Switch any time in Settings. Your saves for each edition are kept apart, and nothing is deleted.
 - **First start of NHL24+** with a brand-new profile: the game must finish its first-time screens before it can load the roster. A box asks you to **Restart game** (recommended) or **I'll pick it myself**. Two nhl24.exe entries in Task Manager during that start are normal.
 

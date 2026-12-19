@@ -328,6 +328,61 @@ void SettleUpdate(Stamp& s) {
 }
 
 /// Everything a finished setup leaves besides the game's files. The stamp goes last.
+/// The setup tick "Start with updated rosters?" (--updated-rosters). Off sends nothing.
+bool g_rosters_answer = false;
+
+/// Makes the setup answer the starting value of "edition" in user/nhlplus.json, but only when it is
+/// new: user/edition_answer.txt holds the answer applied last time. Same answer again (setup run a
+/// second time) = the player's own choice in the settings stays. First setup never turns an existing
+/// NHL24+ choice off. A broken nhlplus.json is kept as nhlplus.json.bad and replaced.
+void ApplyEditionAnswer() {
+    const std::string answer = g_rosters_answer ? "nhl24plus" : "stock";
+    const auto record = UserFile("edition_answer.txt");
+    std::string last;
+    {
+        std::ifstream in{record};
+        std::getline(in, last);
+        while (!last.empty() && (last.back() == '\r' || last.back() == ' ')) {
+            last.pop_back();
+        }
+    }
+    if (last == answer) {
+        return;
+    }
+    const auto file = UserFile("nhlplus.json");
+    nlohmann::json j = nlohmann::json::object();
+    bool had_edition = false;
+    std::error_code ec;
+    if (fs::is_regular_file(file, ec)) {
+        try {
+            std::ifstream in{file};
+            j = nlohmann::json::parse(in);
+            if (!j.is_object()) {
+                throw std::runtime_error("not an object");
+            }
+            had_edition = j.contains("edition");
+        } catch (const std::exception& e) {
+            LOG_WARNING(Loader, "nhlplus.json unreadable ({}), kept as nhlplus.json.bad", e.what());
+            fs::copy_file(file, UserFile("nhlplus.json.bad"), fs::copy_options::overwrite_existing,
+                          ec);
+            j = nlohmann::json::object();
+        }
+    }
+    const bool downgrade = last.empty() && had_edition && answer == "stock";
+    const bool needed = !(last.empty() && answer == "stock" && !fs::is_regular_file(file, ec));
+    if (!downgrade && needed) {
+        j["edition"] = answer;
+        const auto temp = UserFile("nhlplus.json.tmp");
+        WriteText(temp, j.dump(2));
+        fs::rename(temp, file, ec);
+        if (ec) {
+            Fail(CannotWrite);
+        }
+        LOG_INFO(Loader, "Edition set from the setup answer: {}", answer);
+    }
+    WriteText(record, answer);
+}
+
 void Finish(Stamp& s) {
     SettleUpdate(s);
     const bool in_install = SamePath(s.game_dir, GameDir());
@@ -344,6 +399,7 @@ void Finish(Stamp& s) {
     } else {
         RemoveFile(InstalledMarker());
     }
+    ApplyEditionAnswer();
     WriteStamp(s, in_install);
 }
 
@@ -873,6 +929,8 @@ std::optional<int> RunFromCommandLine() {
             update = args[i].substr(9);
         } else if (args[i] == L"--update" && i + 1 < args.size()) {
             update = args[++i];
+        } else if (args[i] == L"--updated-rosters") {
+            g_rosters_answer = true;
         }
     }
     if (input && input->empty()) {
