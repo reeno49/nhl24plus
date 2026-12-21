@@ -81,7 +81,7 @@
       {
         "id": "remove_update",
         "label": "Remove the 1.60 update?",
-        "note": "Tick this to go back to game version 1.00. The update is set aside (renamed, not deleted) and your saves are kept. Leave it unticked to keep things as they are. If you also choose an update file above, the update file wins.",
+        "note": "Tick this to go back to game version 1.00. The update is set aside (renamed, not deleted) and your saves are kept. Leave it unticked to keep things as they are. If this is ticked, an update file chosen above is ignored.",
         "args": [
           "--remove-update"
         ],

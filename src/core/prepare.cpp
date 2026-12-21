@@ -775,17 +775,17 @@ void RunChecked(const std::optional<fs::path>& picked, const std::optional<fs::p
     const bool ready = stamp && Intact(*stamp);
 
     // The update package is looked at first, so a wrong one stops the run before anything is written.
+    // The "Remove the 1.60 update" tick wins over a chosen update file: the box may still hold the
+    // file from an earlier setup.
     std::optional<UpdateInput> up;
-    if (update) {
+    if (update && g_remove_update) {
+        LOG_INFO(Loader, "Update package ignored: Remove the 1.60 update was ticked");
+    } else if (update) {
         up.emplace();
         CheckUpdate(*up, *update);
     }
-    // "Remove the 1.60 update": set it aside (renamed, never deleted). An update given in the same
-    // run wins, because the player just asked for it.
-    if (g_remove_update && up) {
-        LOG_INFO(Loader, "Remove-update ignored: an update package was given in the same run");
-    }
-    const bool remove_update = g_remove_update && !up;
+    // "Remove the 1.60 update": set it aside (renamed, never deleted).
+    const bool remove_update = g_remove_update;
     const bool game_given = picked.has_value();
 
     // The game is already set up (or only the update changes): finish with the stamp as it is.
