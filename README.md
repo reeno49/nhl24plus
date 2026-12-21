@@ -102,7 +102,6 @@ You need Windows 10/11 x64 with Visual Studio or Build Tools ("Desktop developme
 
 The version number lives in one file, `VERSION`. Run `tools\set_version.ps1 -Apply` after changing it.
 
-The old custom launcher (`tools/launcher`) is legacy and only needed for the v0.1 builds.
 
 ## Credits
 
