@@ -38,7 +38,7 @@ void PrepareSaves();
 void OnSaveClosed(std::string_view dir_name);
 
 /// Call when the game has opened a save, so it isn't closed in the middle of writing one.
-void OnSaveOpened();
+void OnSaveOpened(std::string_view dir_name);
 
 /// After PrepareSaves(): whether this session may offer a restart.
 bool MayNeedRestart();

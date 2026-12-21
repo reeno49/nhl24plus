@@ -102,6 +102,7 @@ void Emulator::Shutdown() {
         return;
     }
     Diag::Shutdown("shutdown");
+    PcInfo::LogRunEnd();
     Common::Log::Flush();
     Libraries::SaveData::Backup::StopThread();
     Storage::DataBase::Instance().Close();
@@ -629,7 +630,8 @@ void Emulator::Run(std::filesystem::path file, std::vector<std::string> args,
         return out;
     });
     Diag::Init();
-    std::string window_title = "NHL 24+";
+    // NHL24PLUS_TITLE is "nhl24plus v<ver>"; the window shows "NHL 24+ v<ver>".
+    std::string window_title = std::string("NHL 24+ ") + (NHL24PLUS_TITLE + std::string_view("nhl24plus ").size());
     if (false) {
     std::string remote_url(Common::g_scm_remote_url);
     std::string remote_host = Common::GetRemoteNameFromLink();
@@ -754,6 +756,7 @@ void Emulator::Run(std::filesystem::path file, std::vector<std::string> args,
         });
     }
 
+    PcInfo::Milestone("Starting the game's code");
     linker->Execute(args);
 
     window->InitTimers();

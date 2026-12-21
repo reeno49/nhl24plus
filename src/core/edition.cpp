@@ -22,6 +22,7 @@
 #include "core/edition.h"
 #include "core/emulator_settings.h"
 #include "core/file_format/pkg_extract.h"
+#include "core/pc_info.h"
 #include "core/restart_host.h"
 #include "core/roster_profile.h"
 #include "core/user_settings.h"
@@ -462,6 +463,24 @@ void Choose(const fs::path& eboot) {
     LOG_INFO(Config, "Edition: {}", Describe());
 }
 
+/// Counts starts in a row that began with the first-time screens still to do, and says so in the game
+/// log once it looks stuck (user/first_screens_starts.txt, removed when the screens are done).
+static void CountFirstScreenStart() {
+    try {
+        const auto file = Common::FS::GetUserPath(Common::FS::PathType::UserDir) / "first_screens_starts.txt";
+        int n = 0;
+        {
+            std::ifstream in{file};
+            in >> n;
+        }
+        ++n;
+        std::ofstream{file, std::ios::trunc} << n << "\n";
+        Later(n >= 3, fmt::format("Edition: first-time screens still not finished after {} starts in "
+                                  "a row", n));
+    } catch (...) {
+    }
+}
+
 void PrepareSaves() {
     if (!active) {
         return;
@@ -488,6 +507,7 @@ void PrepareSaves() {
              RosterProfile::IsFirstBoot(ReadAll(p.Profile() / "DATA"), ReadAll(p.Profile() / "INDEX"))
                  .value_or(false))) {
             LOG_INFO(Config, "Edition: the game has its first-time screens to go through");
+            CountFirstScreenStart();
             profile_dir = p.Profile();
             waits_for_profile = true;
         }
@@ -640,13 +660,15 @@ void LogPending() {
     pending_log.clear();
 }
 
-void OnSaveOpened() {
+void OnSaveOpened(std::string_view dir_name) {
     open_saves++;
+    PcInfo::SaveOpened(dir_name);
 }
 
 void OnSaveClosed(std::string_view dir_name) {
     open_saves--;
     last_save_ms = NowMs();
+    PcInfo::SaveClosed(dir_name);
     if (dir_name != "Profile0" || !waits_for_profile) {
         return;
     }
@@ -661,7 +683,9 @@ void OnSaveClosed(std::string_view dir_name) {
     if (!waits_for_profile.exchange(false)) {
         return;
     }
-    LOG_INFO(Config, "Edition: first-time screens done, offering a restart");
+    std::error_code ec;
+    fs::remove(Common::FS::GetUserPath(Common::FS::PathType::UserDir) / "first_screens_starts.txt", ec);
+    PcInfo::Milestone("Edition: first-time screens done, offering a restart");
     // On its own thread, so the game can finish what it's doing.
     std::thread{[] {
 #ifdef _WIN32

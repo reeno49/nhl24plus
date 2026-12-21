@@ -81,11 +81,16 @@ static std::map<std::string, FactoryDevice> available_device = {
     // clang-format on
 };
 
+#include "core/pc_info.h"
+
 namespace Libraries::Kernel {
 
 s32 PS4_SYSV_ABI open(const char* raw_path, s32 flags, u16 mode) {
     LOG_INFO(Kernel_Fs, "path = {} flags = {:#x} mode = {:#o}", raw_path, flags, mode);
     Diag::C::file_opens.fetch_add(1, std::memory_order_relaxed);
+    if (raw_path && std::string_view{raw_path}.find("_hang.st.dat") != std::string_view::npos) {
+        PcInfo::NoteHang(raw_path); // rare: only when the game writes a hang report
+    }
 
     auto* h = Common::Singleton<Core::FileSys::HandleTable>::Instance();
     auto* mnt = Common::Singleton<Core::FileSys::MntPoints>::Instance();

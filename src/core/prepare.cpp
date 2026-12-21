@@ -330,6 +330,8 @@ void SettleUpdate(Stamp& s) {
 /// Everything a finished setup leaves besides the game's files. The stamp goes last.
 /// The setup tick "Start with updated rosters?" (--updated-rosters). Off sends nothing.
 bool g_rosters_answer = false;
+// The setup tick "Remove the 1.60 update" (--remove-update). Off sends nothing.
+bool g_remove_update = false;
 
 /// Makes the setup answer the starting value of "edition" in user/nhlplus.json, but only when it is
 /// new: user/edition_answer.txt holds the answer applied last time. Same answer again (setup run a
@@ -778,6 +780,12 @@ void RunChecked(const std::optional<fs::path>& picked, const std::optional<fs::p
         up.emplace();
         CheckUpdate(*up, *update);
     }
+    // "Remove the 1.60 update": set it aside (renamed, never deleted). An update given in the same
+    // run wins, because the player just asked for it.
+    if (g_remove_update && up) {
+        LOG_INFO(Loader, "Remove-update ignored: an update package was given in the same run");
+    }
+    const bool remove_update = g_remove_update && !up;
     const bool game_given = picked.has_value();
 
     // The game is already set up (or only the update changes): finish with the stamp as it is.
@@ -791,10 +799,10 @@ void RunChecked(const std::optional<fs::path>& picked, const std::optional<fs::p
         const bool same = up && s.has_update && s.update_content_id == up->info.content_id &&
                           s.update_pkg_size == up->size;
         // A change to the update means the setup isn't finished until it is done.
-        if (up ? !same : (game_given && had)) {
+        if (up ? !same : ((game_given || remove_update) && had)) {
             RemoveFile(StampFile());
         }
-        ApplyUpdate(s, up ? &*up : nullptr, game_given, 0.02, 0.98);
+        ApplyUpdate(s, up ? &*up : nullptr, game_given || remove_update, 0.02, 0.98);
         Finish(s);
         const bool unchanged = s.has_update == had && !(up && !same);
         std::cout << (unchanged ? "progress 1 Already built" : "progress 1 Ready to play")
@@ -929,6 +937,8 @@ std::optional<int> RunFromCommandLine() {
             update = args[i].substr(9);
         } else if (args[i] == L"--update" && i + 1 < args.size()) {
             update = args[++i];
+        } else if (args[i] == L"--remove-update") {
+            g_remove_update = true;
         } else if (args[i] == L"--updated-rosters") {
             g_rosters_answer = true;
         }

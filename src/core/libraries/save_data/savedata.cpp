@@ -478,7 +478,7 @@ static Error saveDataMount(const OrbisSaveDataMount2* mount_info,
     }
 
     g_mount_slots[slot_num].emplace(std::move(save_instance));
-    Edition::OnSaveOpened();
+    Edition::OnSaveOpened(g_mount_slots[slot_num]->GetDirName());
 
     return Error::OK;
 }

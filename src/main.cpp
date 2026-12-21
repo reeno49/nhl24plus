@@ -245,8 +245,9 @@ int main(int argc, char* argv[]) {
         }
         if (default_game_path.empty()) {
             SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, NHL24PLUS_TITLE,
-                                     "NHL 24 is not installed yet.\n\nOpen launcher.exe and click "
-                                     "Install game to set it up from your game package.",
+                                     "NHL 24 is not set up yet.\n\nOpen RecompLauncher, choose NHL 24+, "
+                                     "and press Play. It will set the game up from your game "
+                                     "file.",
                                      nullptr);
             return -1;
         }
