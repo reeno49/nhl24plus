@@ -332,73 +332,25 @@
     {
       "id": "language",
       "label": "Language",
-      "help": "The language the game uses, if the game has it.",
+      "help": "The language of the game's menus. Voices are English only. North American copies have English and French. German, Swedish, Finnish and Czech need the European copy.",
       "group": "Game",
       "choices": [
         {
-          "label": "English (US)",
+          "label": "English",
           "set": {
             "General/console_language": "1"
           }
         },
         {
-          "label": "English (UK)",
-          "set": {
-            "General/console_language": "18"
-          }
-        },
-        {
-          "label": "French (Canada)",
-          "set": {
-            "General/console_language": "22"
-          }
-        },
-        {
-          "label": "French (France)",
+          "label": "French",
           "set": {
             "General/console_language": "2"
-          }
-        },
-        {
-          "label": "Spanish (Latin America)",
-          "set": {
-            "General/console_language": "20"
-          }
-        },
-        {
-          "label": "Spanish (Spain)",
-          "set": {
-            "General/console_language": "3"
           }
         },
         {
           "label": "German",
           "set": {
             "General/console_language": "4"
-          }
-        },
-        {
-          "label": "Italian",
-          "set": {
-            "General/console_language": "5"
-          }
-        },
-        {
-          "label": "Portuguese (Brazil)",
-          "set": {
-            "General/console_language": "17"
-          }
-        },
-        {
-          "label": "Portuguese (Portugal)",
-          "set": {
-            "General/console_language": "7"
-          }
-        },
-        {
-          "label": "Dutch",
-          "set": {
-            "General/console_language": "6"
           }
         },
         {
@@ -414,57 +366,9 @@
           }
         },
         {
-          "label": "Danish",
-          "set": {
-            "General/console_language": "14"
-          }
-        },
-        {
-          "label": "Norwegian",
-          "set": {
-            "General/console_language": "15"
-          }
-        },
-        {
           "label": "Czech",
           "set": {
             "General/console_language": "23"
-          }
-        },
-        {
-          "label": "Polish",
-          "set": {
-            "General/console_language": "16"
-          }
-        },
-        {
-          "label": "Russian",
-          "set": {
-            "General/console_language": "8"
-          }
-        },
-        {
-          "label": "Japanese",
-          "set": {
-            "General/console_language": "0"
-          }
-        },
-        {
-          "label": "Korean",
-          "set": {
-            "General/console_language": "9"
-          }
-        },
-        {
-          "label": "Simplified Chinese",
-          "set": {
-            "General/console_language": "11"
-          }
-        },
-        {
-          "label": "Traditional Chinese",
-          "set": {
-            "General/console_language": "10"
           }
         }
       ],
