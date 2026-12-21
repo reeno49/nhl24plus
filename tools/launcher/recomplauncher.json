@@ -7,7 +7,7 @@
     {
       "id": "game",
       "label": "Your NHL 24 (PS4) game: the base .pkg file, or its extracted folder",
-      "help": "Use the base game, version 1.00 (CUSA37933 or CUSA37934), not the update. A .pkg needs about 40 GB free. An extracted folder is used where it is, so keep it there.",
+      "help": "Pick the base game, version 1.00 (CUSA37933 or CUSA37934), not the update. A .pkg file needs about 40 GB of free space. An extracted folder is used where it is, so don't move it.",
       "role": "game",
       "formats": [
         {
@@ -31,7 +31,7 @@
     {
       "id": "update",
       "label": "Optional: the NHL 24 update, version 1.60 (.pkg)",
-      "help": "Leave this empty to play version 1.00 (recommended for now). With the update the game is version 1.60, but the NHL24+ roster and salary cap rules don't work with 1.60 yet, so you get the stock game. We are working on it. Your saves are copied to the save_backups folder before the version changes. This version has no undo button yet: to go back to 1.00, close the game and rename the folder game_files-UPDATE to game_files-UPDATE.off in the install folder. Needs about 7 GB free. Only works with a game installed from its .pkg.",
+      "help": "Leave this empty to play version 1.00 (recommended for now). With the 1.60 update you get the original rosters only, because the updated rosters don't work with 1.60 yet. Your saves are backed up in the save_backups folder when the version changes. There is no undo button yet: to go back to 1.00, close the game and rename the folder game_files-UPDATE to game_files-UPDATE.off in the install folder. Needs about 6 GB more free space (46 GB in total). Only works if the game was installed from its .pkg.",
       "role": "update",
       "optional": true,
       "formats": [
@@ -72,7 +72,7 @@
       {
         "id": "updated_rosters",
         "label": "Start with updated rosters?",
-        "note": "Gives you the NHL 24+ rosters and salary cap rules for a new season. Leave it off for the original rosters. You can change this later in settings. Not with the 1.60 update: NHL24+ rosters don't work with 1.60 yet, so the game runs the original rosters whatever you pick.",
+        "note": "On: the updated rosters, plus new salary cap rules in Franchise mode. Off: the original NHL 24 rosters. You can change this later in the settings for NHL 24+, under Rosters. If you add the 1.60 update you get the original rosters whichever you pick, because the updated ones don't work with 1.60 yet.",
         "args": [
           "--updated-rosters"
         ],
@@ -138,8 +138,8 @@
     {
       "id": "edition",
       "label": "Rosters",
-      "help": "Stock has the original rosters. NHL24+ has the updated rosters (new 2026-27 season) and new salary cap rules. Each keeps its own saves, so you can switch any time and nothing is lost. NHL24+ doesn't work with game version 1.60 yet: you get the original rosters there.",
-      "group": "EDITION",
+      "help": "Stock: the original NHL 24 rosters. NHL24+: the updated rosters for the 2026-27 season, plus new salary cap rules. Each keeps its own saves, so you can switch any time and lose nothing. With the 1.60 update you get the original rosters either way.",
+      "group": "Edition",
       "in": "nhl",
       "choices": [
         {
@@ -162,8 +162,8 @@
     {
       "id": "display_mode",
       "label": "Display mode",
-      "help": "Windowed, full screen, or a full-screen window with no borders (borderless is the safest).",
-      "group": "DISPLAY",
+      "help": "Windowed, fullscreen, or a borderless window that fills the screen (borderless is the safest).",
+      "group": "Display",
       "choices": [
         {
           "label": "Windowed",
@@ -196,7 +196,7 @@
       "id": "window_size",
       "label": "Window size",
       "help": "How big the window is. Only used when Display mode is Windowed.",
-      "group": "DISPLAY",
+      "group": "Display",
       "choices": [
         {
           "label": "720p",
@@ -232,7 +232,7 @@
       "id": "vsync",
       "label": "V-Sync",
       "help": "Off is smoother with less delay. Turn On if you see the picture tearing.",
-      "group": "DISPLAY",
+      "group": "Display",
       "choices": [
         {
           "label": "Off",
@@ -254,8 +254,8 @@
     {
       "id": "unlocked_fps",
       "label": "Unlocked frame rate",
-      "help": "Off keeps the game at its normal speed. On lets it run as fast as your PC can. Only turn On if your PC is fast.",
-      "group": "DISPLAY",
+      "help": "Turn off to cap framerate at 60 frames per second. Leave on for uncapped framerate.",
+      "group": "Display",
       "choices": [
         {
           "label": "Off",
@@ -278,7 +278,7 @@
       "id": "hdr",
       "label": "HDR",
       "help": "Turn On only if your screen supports HDR.",
-      "group": "DISPLAY",
+      "group": "Display",
       "choices": [
         {
           "label": "Off",
@@ -301,7 +301,7 @@
       "id": "fps",
       "label": "Show FPS counter",
       "help": "Shows the frames per second in a corner of the screen.",
-      "group": "DISPLAY",
+      "group": "Display",
       "choices": [
         {
           "label": "Off",
@@ -324,7 +324,7 @@
       "id": "language",
       "label": "Language",
       "help": "The language the game uses, if the game has it.",
-      "group": "GAME",
+      "group": "Game",
       "choices": [
         {
           "label": "English (US)",
@@ -467,7 +467,7 @@
       "id": "volume",
       "label": "Volume",
       "help": "Game volume, 0 to 100.",
-      "group": "GAME",
+      "group": "Game",
       "slider": {
         "key": "General/volume_slider",
         "min": 0,
@@ -483,7 +483,7 @@
       "id": "trophies",
       "label": "Hide trophy popups",
       "help": "Stops the trophy pop-ups from showing.",
-      "group": "GAME",
+      "group": "Game",
       "choices": [
         {
           "label": "Off",
@@ -506,7 +506,7 @@
       "id": "confirm",
       "label": "Confirm button",
       "help": "Which button means Yes. X is the usual PlayStation 4 way in the West. Circle is the Japanese way.",
-      "group": "GAME",
+      "group": "Game",
       "choices": [
         {
           "label": "X",
@@ -604,7 +604,7 @@
       "id": "crashfix",
       "label": "Crash fix for loading matches",
       "help": "Works around a crash when a match loads. Keep On.",
-      "group": "FIXES",
+      "group": "Fixes",
       "choices": [
         {
           "label": "Off",
@@ -627,7 +627,7 @@
       "id": "lockres",
       "label": "Lock resolution in replays and intros",
       "help": "Keeps the picture size steady in replays and intros. Faster, a little less sharp there.",
-      "group": "FIXES",
+      "group": "Fixes",
       "in": "nhl",
       "choices": [
         {
@@ -651,7 +651,7 @@
       "id": "stutter",
       "label": "Reduce stutter",
       "help": "Skips some work early in each frame. If the game gets stuck at the opening faceoff, turn this Off.",
-      "group": "FIXES",
+      "group": "Fixes",
       "in": "nhl",
       "choices": [
         {
@@ -675,7 +675,7 @@
       "id": "diag",
       "label": "Diagnostic logging",
       "help": "Writes extra detail to the log to help find bugs. Leave Off unless asked.",
-      "group": "FIXES",
+      "group": "Fixes",
       "in": "nhl",
       "choices": [
         {

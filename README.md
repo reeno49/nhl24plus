@@ -21,8 +21,9 @@ Play **NHL 24 (PS4) on a Windows PC**. NHL 24+ runs the game through a customize
 - Windows 10 or 11 (64-bit)
 - A graphics card with Vulkan 1.3 and current drivers
 - 8 GB of RAM (16 GB recommended)
-- About 40 GB of free space
+- About 40 GB of free space (46 GB with the 1.60 update)
 - Your own NHL 24 base game, version 1.00 (CUSA37933 or CUSA37934)
+- Version 1.60 update (optional): your own NHL 24 update 1.60 (CUSA37933). With it you play the original rosters only for now. Needs about 6 GB more space.
 
 ## Install (with RecompLauncher)
 
@@ -41,7 +42,7 @@ Open the game's Settings in RecompLauncher. The main ones:
 - **Rosters**: Stock (original rosters, the default) or NHL24+ (updated rosters)
 - **Setup question**: "Start with updated rosters?" is asked once when you set up. Off = Stock. It only sets the starting choice: setting up again with the same answer never changes what you picked in Settings.
 - **Display mode**, **Window size**, **V-Sync**
-- **Unlocked frame rate**: on by default (turn it off for a steady 60)
+- **Unlocked frame rate**: on by default. Turn off to cap framerate at 60 frames per second
 - **Language**, **Volume**, **Confirm button** (X or Circle)
 - **Shader cache**: on by default. Fewer stutters after the first runs.
 - **Lock resolution in replays and intros**: on by default

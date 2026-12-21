@@ -297,11 +297,12 @@ bool IOFile::Flush() const {
 
     errno = 0;
 
-#ifdef _WIN32
+    // Keep the read position: Wine's fflush loses it on a file that is being read.
+    const auto saved_pos = ftello(file);
     const auto flush_result = std::fflush(file) == 0;
-#else
-    const auto flush_result = std::fflush(file) == 0;
-#endif
+    if (saved_pos >= 0) {
+        fseeko(file, saved_pos, SEEK_SET);
+    }
 
     if (!flush_result) {
         const auto ec = std::error_code{errno, std::generic_category()};
@@ -319,10 +320,15 @@ bool IOFile::Commit() const {
 
     errno = 0;
 
+    const auto saved_pos = ftello(file);
+    const auto flushed = std::fflush(file) == 0;
+    if (saved_pos >= 0) {
+        fseeko(file, saved_pos, SEEK_SET);
+    }
 #ifdef _WIN32
-    const auto commit_result = std::fflush(file) == 0 && _commit(fileno(file)) == 0;
+    const auto commit_result = flushed && _commit(fileno(file)) == 0;
 #else
-    const auto commit_result = std::fflush(file) == 0 && fsync(fileno(file)) == 0;
+    const auto commit_result = flushed && fsync(fileno(file)) == 0;
 #endif
 
     if (!commit_result) {
@@ -361,8 +367,9 @@ u64 IOFile::GetSize() const {
         return 0;
     }
 
-    // Flush any unwritten buffered data into the file prior to retrieving the file size.
-    std::fflush(file);
+    // No fflush here: every write already flushes, and on Wine/Proton fflush on a file being read
+    // drops the read-ahead without moving back, so the game's next read starts at the end of the
+    // file (Linux "stuck at Checking" bug).
 
     std::error_code ec;
 

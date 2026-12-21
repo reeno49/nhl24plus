@@ -369,9 +369,28 @@ s64 ReadFile(Core::FileSys::File* file, void* buf, u64 nbytes) {
         file_buf.reserve(nbytes);
     }
     const s64 diag_pos = Diag::Enabled() ? static_cast<s64>(file->Tell()) : 0;
+    const s64 read_pos = static_cast<s64>(file->Tell());
     s64 bytes = file->Read(file_buf.data(), nbytes);
     if (bytes < 0) {
         return bytes;
+    }
+    {
+        // Spotting a game stuck re-reading the same spot of a file (seen under Wine/Proton).
+        static thread_local const void* last_file = nullptr;
+        static thread_local s64 last_pos = -1;
+        static thread_local u32 same_count = 0;
+        if (bytes == 0 && nbytes > 0 && last_file == file && last_pos == read_pos) {
+            if (++same_count == 1000) {
+                LOG_WARNING(Kernel_Fs,
+                            "Stuck reading: {} returned 0 bytes at position {} (asked for {}) 1000 "
+                            "times in a row",
+                            file->m_guest_name, read_pos, nbytes);
+            }
+        } else {
+            same_count = 0;
+        }
+        last_file = file;
+        last_pos = read_pos;
     }
     if (Diag::Enabled() &&
         (file->m_guest_name.find("oster") != std::string::npos ||
