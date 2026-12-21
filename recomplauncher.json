@@ -634,7 +634,7 @@
     {
       "id": "sharpen",
       "label": "Sharpening",
-      "help": "Makes the picture crisper.",
+      "help": "Makes the picture crisper. Only has an effect when FSR upscaling is on and the window is bigger than 1920x1080.",
       "group": "Advanced",
       "choices": [
         {
