@@ -11,6 +11,7 @@ What changed for players in each version. Newest first.
 
 ### Fixed
 - Cleaned up some damaged data inside the NHL24+ roster file. Players, teams and contracts are unchanged.
+- A new Franchise in NHL24+ now gets the updated draft picks (it used to get the original ones). Franchises already started keep theirs.
 
 ## 0.2.1-beta (2026-12-22)
 
