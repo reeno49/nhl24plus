@@ -9,7 +9,7 @@
 **Old releases (v0.1-beta, v0.1.1-beta):** keep them. Add this line at the top of each release description:
 > Legacy build with its own launcher (launcher.exe). New installs should use NHL 24+ v0.2.0-beta or later through RecompLauncher.
 
-**New release:** title `NHL 24+ v0.2.0-beta`, tag `v0.2.0-beta`, pre-release, notes from `release-notes.md`, assets `NHL24Plus-v0.2.0-beta-Windows-x64.zip` and `.sha256`.
+**New release** (`<ver>` is what the `VERSION` file says): title `NHL 24+ v<ver>`, tag `v<ver>`, notes from `release-notes.md`, assets `NHL24Plus-v<ver>-Windows-x64.zip` and `.sha256`. `tools\make_release.ps1 -Publish` makes it as a draft. Publish it by hand as a **full release**, never as a pre-release: RecompLauncher ignores pre-releases, so players would not get it.
 
 Commands to apply later (run by the coordinator after Ryan agrees):
 ```

@@ -2,12 +2,12 @@
 
 ## What is new
 - **Linux (Wine/Proton):** the game no longer gets stuck on "Checking" after the title screen
-- **Going back from 1.60:** tick "Remove the 1.60 update?" in setup to play version 1.00 again. The update is renamed, not deleted, and your saves are kept
+- **Going back from 1.60:** tick "Remove the 1.60 update?" in setup to play version 1.00 again. The update is renamed, not deleted, and your saves are kept. The tick stays on, so turn it off before you add 1.60 again
 - Setting up again keeps the 1.60 update unless you tick that box
 - The window title shows which version you are running
 - Setup and settings texts are in plainer words
 - The Language list only shows languages NHL 24 has
-- Logs say more about what went wrong, and hide email addresses as well as your Windows user name
+- Logs say more about what went wrong, and hide email addresses as well as your user name, on Linux too
 
 ## Updating from 0.2.0
 - Your saves and settings stay as they are

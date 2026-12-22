@@ -1,4 +1,5 @@
-// nhl24plus: log redaction. Replaces the Windows profile folder and user name with <user> so a log
+// nhl24plus: log redaction. Replaces the Windows profile folder and user name, and the user name in
+// Linux home folders (Z:\\home\\<name> under Wine/Proton), with <user> so a log
 // can be sent as is. Used by the log file sink (every line) and the crash text file.
 #pragma once
 
@@ -23,18 +24,16 @@ public:
     /// Returns true when the text changed (out then holds the new text). Lines with nothing to
     /// replace cost one scan and no allocation.
     bool Apply(std::string_view in, std::string& out) const {
-        const bool names_changed = ApplyNames(in, out);
-        if (in.find('@') == std::string_view::npos) {
-            return names_changed;
+        bool changed = ApplyNames(in, out);
+        // Each further pass only copies when it finds something.
+        for (const auto pass : {&Redactor::ApplyHomes, &Redactor::ApplyEmails}) {
+            std::string next;
+            if (pass(changed ? std::string_view{out} : in, next)) {
+                out = std::move(next);
+                changed = true;
+            }
         }
-        // Email addresses too (a second pass, only for lines that have an '@').
-        const std::string_view cur = names_changed ? std::string_view{out} : in;
-        std::string mailed;
-        if (!ApplyEmails(cur, mailed)) {
-            return names_changed;
-        }
-        out = std::move(mailed);
-        return true;
+        return changed;
     }
 
     std::string Apply(const std::string& in) const {
@@ -48,6 +47,73 @@ private:
     }
     static bool IsDomainChar(char c) {
         return IsAlnum(c) || c == '.' || c == '-';
+    }
+
+    static bool IsSep(char c) {
+        return c == '\\' || c == '/';
+    }
+
+    /// Whether `in` up to `end` (a separator run not included) ends where a full path can begin: at
+    /// the start, after a drive ("Z:"), a space, a quote and so on, or after Wine's "\\?\unix". Not
+    /// inside a longer path: our own user\home\1000 (save folders) must stay readable.
+    static bool AtRoot(std::string_view in, size_t end) {
+        if (end >= 5 && in.substr(end - 4, 4) == "unix" && IsSep(in[end - 5])) {
+            return true;
+        }
+        return end == 0 || std::string_view{" \t\r\n:\"'`=([{,;|"}.find(in[end - 1]) != std::string_view::npos;
+    }
+
+    /// Replaces the user name in Linux paths: /home/<name>, /var/home/<name>, and drives mounted at
+    /// /run/media/<name> or /media/<name>, with either kind of slash (Wine shows Z:\home\<name>).
+    static bool ApplyHomes(std::string_view in, std::string& out) {
+        bool changed = false;
+        size_t copied = 0;
+        for (size_t i = 1; i < in.size(); ++i) {
+            if (!IsSep(in[i - 1]) || (in[i] != 'h' && in[i] != 'm')) {
+                continue;
+            }
+            const std::string_view dir = in[i] == 'h' ? "home" : "media";
+            size_t b = i + dir.size();
+            if (in.substr(i, dir.size()) != dir || b >= in.size() || !IsSep(in[b])) {
+                continue;
+            }
+            // The folder it may be in: /var/home, /run/media.
+            size_t root = i;
+            while (root > 0 && IsSep(in[root - 1])) {
+                --root;
+            }
+            const std::string_view parent = in[i] == 'h' ? "var" : "run";
+            if (!AtRoot(in, root) && root > parent.size() &&
+                in.substr(root - parent.size(), parent.size()) == parent &&
+                IsSep(in[root - parent.size() - 1])) {
+                root -= parent.size();
+                while (root > 0 && IsSep(in[root - 1])) {
+                    --root;
+                }
+            }
+            if (!AtRoot(in, root)) {
+                continue;
+            }
+            while (b < in.size() && IsSep(in[b])) {
+                ++b; // more than one in JSON text
+            }
+            size_t e = b;
+            while (e < in.size() && (IsLocalChar(in[e]) || in[e] == '@' || in[e] == '$')) {
+                ++e;
+            }
+            if (e == b) {
+                continue; // nothing there, or already <user>
+            }
+            out.append(in.substr(copied, b - copied));
+            out += "<user>";
+            copied = e;
+            changed = true;
+            i = e;
+        }
+        if (changed) {
+            out.append(in.substr(copied));
+        }
+        return changed;
     }
 
     /// Replaces things that look like name@host.tld with <email>.

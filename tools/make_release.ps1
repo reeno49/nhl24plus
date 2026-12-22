@@ -133,7 +133,7 @@ if (-not $SkipScan) {
   } else { Write-Host 'note  MpCmdRun.exe not found, scan skipped' }
 }
 
-# 8. publish (draft pre-release only)
+# 8. publish (always a draft; a FULL release, because RecompLauncher ignores pre-releases)
 if ($Publish) {
   if ($problems.Count) { throw 'Not publishing: checks failed.' }
   $notes = Join-Path $repo 'release-notes.md'
@@ -141,10 +141,10 @@ if ($Publish) {
   $tag = "v$ver"
   & gh release view $tag --repo reeno49/nhl24plus 2>$null | Out-Null
   if ($LASTEXITCODE -eq 0) { throw "Release $tag already exists. This script never changes an existing release or tag." }
-  & gh release create $tag $zip ($zip + '.sha256') --repo reeno49/nhl24plus --draft --prerelease --title "NHL 24+ $tag" --notes-file $notes
+  & gh release create $tag $zip ($zip + '.sha256') --repo reeno49/nhl24plus --draft --title "NHL 24+ $tag" --notes-file $notes
   if ($LASTEXITCODE -ne 0) { throw 'gh release create failed' }
-  Write-Host "Draft pre-release $tag created. Publish it by hand on GitHub after the full game check."
-} else { Write-Host 'Dry run: nothing was sent anywhere (use -Publish for a draft pre-release).' }
+  Write-Host "Draft release $tag created. Publish it by hand on GitHub after the full game check. Leave 'Set as a pre-release' off: RecompLauncher ignores pre-releases."
+} else { Write-Host 'Dry run: nothing was sent anywhere (use -Publish for a draft release).' }
 
 Write-Host "`n== Summary =="
 Write-Host "Version : $ver"

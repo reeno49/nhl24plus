@@ -31,7 +31,7 @@
     {
       "id": "update",
       "label": "Optional: the NHL 24 update, version 1.60 (.pkg)",
-      "help": "Leave this empty to play version 1.00 (recommended for now). With the 1.60 update you get the original rosters only, because the updated rosters don't work with 1.60 yet. Your saves are backed up in the save_backups folder when the version changes. To go back to 1.00 later, use Set Up Again and tick \"Remove the 1.60 update\". Needs about 6 GB more free space (46 GB in total). Only works if the game was installed from its .pkg.",
+      "help": "Leave this empty to play version 1.00 (recommended for now). With the 1.60 update you get the original rosters only, because the updated rosters don't work with 1.60 yet. Your saves are backed up in the save_backups folder when the version changes. To go back to 1.00 later, use Set Up Again and tick \"Remove the 1.60 update?\". To add 1.60 again after that, turn that tick off first. Needs about 6 GB more free space (46 GB in total). Only works if the game was installed from its .pkg.",
       "role": "update",
       "optional": true,
       "formats": [
@@ -81,7 +81,7 @@
       {
         "id": "remove_update",
         "label": "Remove the 1.60 update?",
-        "note": "Tick this to go back to game version 1.00. The update is set aside (renamed, not deleted) and your saves are kept. Leave it unticked to keep things as they are. If this is ticked, an update file chosen above is ignored.",
+        "note": "Tick this to go back to game version 1.00. The update is renamed, not deleted, and your saves are kept. This tick stays on until you turn it off. To add the 1.60 update again, turn it off first, or the update file is ignored. Leave it off if you never added 1.60.",
         "args": [
           "--remove-update"
         ],
@@ -852,7 +852,7 @@
     {
       "id": "logs",
       "label": "Open logs folder",
-      "help": "If something goes wrong, open this folder and send the newest .log file (shad_log.log). It is safe to send: your Windows user name is replaced.",
+      "help": "If something goes wrong, open this folder and send the newest .log file (shad_log.log). It is safe to send: your user name is replaced.",
       "open": "logs"
     }
   ],

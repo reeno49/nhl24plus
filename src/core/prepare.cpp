@@ -777,6 +777,14 @@ Stamp UseFolder(const fs::path& dir) {
     return s;
 }
 
+/// RecompLauncher keeps the "Remove the 1.60 update" tick on for later setups, so a player who wants
+/// 1.60 back can pick the update file and see nothing happen. Said last, and left up for a moment.
+void SayUpdateNotAdded() {
+    Say(0.99, "1.60 was NOT added, because \"Remove the 1.60 update?\" is still ticked. To add it, "
+              "turn that tick off and set up again.");
+    std::this_thread::sleep_for(std::chrono::seconds{4});
+}
+
 void RunChecked(const std::optional<fs::path>& picked, const std::optional<fs::path>& update) {
     Say(0, "Checking your copy of the game");
     std::error_code ec;
@@ -787,7 +795,8 @@ void RunChecked(const std::optional<fs::path>& picked, const std::optional<fs::p
     // The "Remove the 1.60 update" tick wins over a chosen update file: the box may still hold the
     // file from an earlier setup.
     std::optional<UpdateInput> up;
-    if (update && g_remove_update) {
+    const bool update_ignored = update && g_remove_update;
+    if (update_ignored) {
         LOG_INFO(Loader, "Update package ignored: Remove the 1.60 update was ticked");
     } else if (update) {
         up.emplace();
@@ -809,6 +818,9 @@ void RunChecked(const std::optional<fs::path>& picked, const std::optional<fs::p
         // the game's package. SettleUpdate() sorts out an update folder that doesn't match.
         ApplyUpdate(s, up ? &*up : nullptr, g_remove_update, 0.02, 0.98);
         Finish(s);
+        if (update_ignored && !had) { // nothing to remove: they may have wanted to add it
+            SayUpdateNotAdded();
+        }
         const bool unchanged = s.has_update == had && !(up && !same);
         std::cout << (unchanged ? "progress 1 Already built" : "progress 1 Ready to play")
                   << std::endl;
@@ -882,8 +894,12 @@ void RunChecked(const std::optional<fs::path>& picked, const std::optional<fs::p
             s.update_pkg_size = stamp->update_pkg_size;
             s.update_files = stamp->update_files;
         }
+        const bool had = s.has_update;
         ApplyUpdate(s, up ? &*up : nullptr, g_remove_update, 0.86, 0.98);
         Finish(s);
+        if (update_ignored && !had) {
+            SayUpdateNotAdded();
+        }
     }
     std::cout << "progress 1 Ready to play" << std::endl;
 }

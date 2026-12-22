@@ -63,7 +63,9 @@ The defaults are meant to work for most PCs. If you are unsure, leave them.
 - The game works on **1.00** (recommended). Set it up with no update.
 - You can add the optional **1.60 update** .pkg in Easy Setup. It plays as **Stock only**: the NHL24+ roster and cap rules don't work with 1.60 yet, so that edition is off.
 - Your saves are copied to `user\save_backups` before the version changes.
-- To go back to 1.00: in RecompLauncher use Set Up Again and tick **Remove the 1.60 update**. Nothing is deleted (the update folder is renamed to `game_files-UPDATE.off`), and your saves are kept. The 1.60 update is new in this version and counts as experimental.
+- To go back to 1.00: in RecompLauncher use Set Up Again and tick **Remove the 1.60 update**. Nothing is deleted (the update folder is renamed to `game_files-UPDATE.off`), and your saves are kept.
+- To add 1.60 again after that: turn the **Remove the 1.60 update** tick off first. RecompLauncher keeps it on, and while it is on the update file is ignored.
+- The 1.60 update counts as experimental.
 
 ## Saves and backups
 

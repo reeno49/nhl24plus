@@ -10,10 +10,10 @@ What changed for players in each version. Newest first.
 - If the 1.60 update can't be removed or added, your setup stays usable and you can simply try again.
 
 ### New
-- "Remove the 1.60 update?" tick in setup, to go back to game version 1.00. Nothing is deleted.
+- "Remove the 1.60 update?" tick in setup, to go back to game version 1.00. Nothing is deleted. The tick stays on: turn it off before you add 1.60 again. Setup tells you if you forget.
 - The window title shows which version you are running.
 - Logs are more useful for bug reports: they note Wine/Proton, when saves open and close, and freezes in the last run.
-- Logs hide more personal details, including email addresses.
+- Logs hide more personal details: email addresses, and your user name on Linux too.
 
 ### Changed
 - Setup and settings texts are in plainer words.
