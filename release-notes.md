@@ -5,6 +5,7 @@
 - **Separate saves:** NHL24+ keeps its own saves for 1.60, so your 1.00 Franchises stay as they are and are still there when you go back
 - Cleaned up some damaged data inside the NHL24+ roster file. Players, teams and contracts are unchanged
 - **Draft picks fixed:** a new Franchise now gets the updated draft picks. Franchises you already started keep their old ones
+- **Creation Zone crash fixed:** opening Create Player no longer closes the game
 
 ## Updating from 0.2.1
 - Your saves and settings stay as they are
@@ -13,6 +14,7 @@
 - The 1.60 update is still optional. If you're happy on 1.00, you don't need it
 
 ## Known issues
+- With NHL24+ rosters you can't create your own players: the game says the limit is reached. Set Rosters to Stock to create players
 - NHL24+ on 1.60 is new. Starting a Franchise works, but later seasons haven't been played through on 1.60 yet
 - Opening Franchise can pause for a while the first time. Give it a moment
 - Stuck at the opening faceoff: turn **Reduce stutter** off. This doesn't fix it for everyone
