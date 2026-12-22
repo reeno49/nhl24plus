@@ -139,8 +139,12 @@ if ($Publish) {
   $notes = Join-Path $repo 'release-notes.md'
   if (-not (Test-Path $notes)) { throw 'release-notes.md missing.' }
   $tag = "v$ver"
-  & gh release view $tag --repo reeno49/nhl24plus 2>$null | Out-Null
-  if ($LASTEXITCODE -eq 0) { throw "Release $tag already exists. This script never changes an existing release or tag." }
+  # gh writes 'release not found' to stderr, which would stop the script under 'Stop'.
+  $ErrorActionPreference = 'Continue'
+  & gh release view $tag --repo reeno49/nhl24plus 2>&1 | Out-Null
+  $found = $LASTEXITCODE -eq 0
+  $ErrorActionPreference = 'Stop'
+  if ($found) { throw "Release $tag already exists. This script never changes an existing release or tag." }
   & gh release create $tag $zip ($zip + '.sha256') --repo reeno49/nhl24plus --draft --title "NHL 24+ $tag" --notes-file $notes
   if ($LASTEXITCODE -ne 0) { throw 'gh release create failed' }
   Write-Host "Draft release $tag created. Publish it by hand on GitHub after the full game check. Leave 'Set as a pre-release' off: RecompLauncher ignores pre-releases."
