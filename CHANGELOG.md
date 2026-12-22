@@ -2,6 +2,16 @@
 
 What changed for players in each version. Newest first.
 
+## 0.3.0-beta (not released yet)
+
+### New
+- NHL24+ (updated rosters and salary cap) now works with the 1.60 update. The game picks the right roster for your version by itself.
+- On 1.60, NHL24+ keeps its own saves, separate from 1.00.
+- If you already play 1.60 with NHL24+ picked, you got the original rosters until now. Those saves are still there: set Rosters to Stock to play them.
+
+### Fixed
+- Cleaned up some damaged data inside the NHL24+ roster file. Players, teams and contracts are unchanged.
+
 ## 0.2.1-beta (2026-12-22)
 
 ### Fixed

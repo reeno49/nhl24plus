@@ -11,5 +11,5 @@
 #define NHLPORT_TITLE "NHL24 PC v" NHLPORT_VERSION
 
 // Name and version of this fork; NHLPORT_VERSION above stays the HajDEO base it was built on.
-#define NHL24PLUS_TITLE "nhl24plus v0.2.1-beta"
+#define NHL24PLUS_TITLE "nhl24plus v0.3.0-beta.dev"
 #define NHL24PLUS_FULL_TITLE NHL24PLUS_TITLE " (based on HajDEO " NHLPORT_TITLE ")"

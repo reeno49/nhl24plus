@@ -10,16 +10,17 @@
 
 /// Which NHL 24 is played: Stock, or NHL24+ (our roster and the CBA salary cap patch). Chosen by
 /// "edition" in user/nhlplus.json ("stock" or "nhl24plus"; NHLPORT_EDITION overrides it). Each has
-/// its own save folder, user/home and user/home_nhl24plus, so switching never moves or deletes a
-/// save. Everything else in user/ is shared.
+/// its own save folder, so switching never moves or deletes a save: user/home for Stock,
+/// user/home_nhl24plus for NHL24+ on game version 1.00 and user/home_nhl24plus_160 on 1.60.
+/// Everything else in user/ is shared.
 namespace Edition {
 
 /// Decides the edition for this start and only reads files. Call before anything asks for the save
-/// folder. NHL24+ is only used with game version 01.00 and a complete payload/roster.
+/// folder. NHL24+ is only used with game version 01.00 (payload/roster) or 01.60 (payload/roster_160).
 void Choose(const std::filesystem::path& eboot);
 
 /// Call before PrepareSaves(). When the game version differs from the last start (an update was
-/// added or removed), first makes a copy of both save folders in user/save_backups (the newest 5
+/// added or removed), first makes a copy of all save folders in user/save_backups (the newest 5
 /// are kept), then records the version in user/saves_version.txt. Never moves or deletes a save.
 /// Warns once when Stock saves use a custom roster and the game is not 1.00.
 void CheckSaves();

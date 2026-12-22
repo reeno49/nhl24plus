@@ -23,7 +23,7 @@ Play **NHL 24 (PS4) on a Windows PC**. NHL 24+ runs the game through a customize
 - 8 GB of RAM (16 GB recommended)
 - About 40 GB of free space (46 GB with the 1.60 update)
 - Your own NHL 24 base game, version 1.00 (CUSA37933 or CUSA37934)
-- Version 1.60 update (optional): your own NHL 24 update 1.60 (CUSA37933). With it you play the original rosters only for now. Needs about 6 GB more space.
+- Version 1.60 update (optional): your own NHL 24 update 1.60 (CUSA37933). Both Stock and NHL24+ work with it. Needs about 6 GB more space.
 
 ## Install (with RecompLauncher)
 
@@ -61,7 +61,9 @@ The defaults are meant to work for most PCs. If you are unsure, leave them.
 ## Game version 1.00 and 1.60
 
 - The game works on **1.00** (recommended). Set it up with no update.
-- You can add the optional **1.60 update** .pkg in Easy Setup. It plays as **Stock only**: the NHL24+ roster and cap rules don't work with 1.60 yet, so that edition is off.
+- You can add the optional **1.60 update** .pkg in Easy Setup. **Stock** and **NHL24+** both work with it.
+- NHL24+ keeps separate saves for 1.00 and 1.60, because the two versions number their players differently. A Franchise you start on one doesn't show up on the other, and it's still there when you go back.
+- Roster changes you made in the game on 1.00 don't carry over to 1.60.
 - Your saves are copied to `user\save_backups` before the version changes.
 - To go back to 1.00: in RecompLauncher use Set Up Again and tick **Remove the 1.60 update**. Nothing is deleted (the update folder is renamed to `game_files-UPDATE.off`), and your saves are kept.
 - To add 1.60 again after that: turn the **Remove the 1.60 update** tick off first. RecompLauncher keeps it on, and while it is on the update file is ignored.
@@ -69,8 +71,8 @@ The defaults are meant to work for most PCs. If you are unsure, leave them.
 
 ## Saves and backups
 
-- Saves live in `user\home` (Stock) and `user\home_nhl24plus` (NHL24+) inside the install folder.
-- RecompLauncher's save backups and cloud saves cover both. Restoring a backup brings **both** editions back to that moment.
+- Saves live in `user\home` (Stock), `user\home_nhl24plus` (NHL24+) and `user\home_nhl24plus_160` (NHL24+ on game version 1.60) inside the install folder.
+- RecompLauncher's save backups and cloud saves cover all of them. Restoring a backup brings **all** editions back to that moment.
 - Before a new Franchise in NHL24+, you can delete old Franchise saves if the game acts strangely.
 
 ## Known issues
@@ -79,7 +81,7 @@ The defaults are meant to work for most PCs. If you are unsure, leave them.
 - "Sign in required" and EA server popups appear because the game is offline. Press OK.
 - Some stutter in the first minutes while shaders compile.
 - **Stuck at the opening faceoff:** turn **Reduce stutter** off and start again.
-- With the 1.60 update the NHL24+ roster and salary cap are off (Stock only).
+- On game version 1.60, NHL24+ is new and less tested than on 1.00, above all later Franchise seasons.
 - Some players occasionally wear black helmets instead of their team colour.
 - Online play is not working.
 - Windows may warn you because the download is unsigned. Compare the zip with the published SHA-256.
@@ -100,7 +102,7 @@ You need Windows 10/11 x64 with Visual Studio or Build Tools ("Desktop developme
 2. From the repository folder:
    `powershell -NoProfile -ExecutionPolicy Bypass -File tools\build_nhlport.ps1`
    This builds `build\nhl24.exe`.
-3. The roster pack (`payload\roster`) is not in the repository, so a source build only offers Stock.
+3. The roster packs (`payload\roster` and `payload\roster_160`) are not in the repository, so a source build only offers Stock.
 
 The version number lives in one file, `VERSION`. Run `tools\set_version.ps1 -Apply` after changing it.
 

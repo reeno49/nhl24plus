@@ -31,7 +31,7 @@
     {
       "id": "update",
       "label": "Optional: the NHL 24 update, version 1.60 (.pkg)",
-      "help": "Leave this empty to play version 1.00 (recommended for now). With the 1.60 update you get the original rosters only, because the updated rosters don't work with 1.60 yet. Your saves are backed up in the save_backups folder when the version changes. To go back to 1.00 later, use Set Up Again and tick \"Remove the 1.60 update?\". To add 1.60 again after that, turn that tick off first. Needs about 6 GB more free space (46 GB in total). Only works if the game was installed from its .pkg.",
+      "help": "Leave this empty to play version 1.00 (recommended for now). The updated rosters work on both versions, but each version keeps its own saves for them, so a Franchise you start on one doesn't show up on the other. All your saves are backed up in the save_backups folder when the version changes. To go back to 1.00 later, use Set Up Again and tick \"Remove the 1.60 update?\". To add 1.60 again after that, turn that tick off first. Needs about 6 GB more free space (46 GB in total). Only works if the game was installed from its .pkg.",
       "role": "update",
       "optional": true,
       "formats": [
@@ -72,7 +72,7 @@
       {
         "id": "updated_rosters",
         "label": "Start with updated rosters?",
-        "note": "On: the updated rosters, plus new salary cap rules in Franchise mode. Off: the original NHL 24 rosters. You can change this later in the settings for NHL 24+, under Rosters. If you add the 1.60 update you get the original rosters whichever you pick, because the updated ones don't work with 1.60 yet.",
+        "note": "On: the updated rosters, plus new salary cap rules in Franchise mode. Off: the original NHL 24 rosters. You can change this later in the settings for NHL 24+, under Rosters.",
         "args": [
           "--updated-rosters"
         ],
@@ -147,7 +147,7 @@
     {
       "id": "edition",
       "label": "Rosters",
-      "help": "Stock: the original NHL 24 rosters. NHL24+: the updated rosters for the 2026-27 season, plus new salary cap rules. Each keeps its own saves, so you can switch any time and lose nothing. With the 1.60 update you get the original rosters either way.",
+      "help": "Stock: the original NHL 24 rosters. NHL24+: the updated rosters for the 2026-27 season, plus new salary cap rules. Each keeps its own saves, so you can switch any time and lose nothing. With the 1.60 update, NHL24+ has separate saves from 1.00.",
       "group": "Edition",
       "in": "nhl",
       "choices": [
@@ -821,7 +821,8 @@
   ],
   "saves": [
     "{install}/user/home",
-    "{install}/user/home_nhl24plus"
+    "{install}/user/home_nhl24plus",
+    "{install}/user/home_nhl24plus_160"
   ],
   "folders": {
     "game": [

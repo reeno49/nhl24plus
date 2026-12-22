@@ -39,7 +39,12 @@ namespace fs = std::filesystem;
 using Common::FS::PathToUTF8String;
 using RosterProfile::Bytes;
 
-constexpr const char* SupportedVersion = "01.00";
+constexpr const char* BaseVersion = "01.00";
+constexpr const char* UpdateVersion = "01.60";
+// NHL24+ saves per game version. The 1.60 game numbers its players differently, so a roster or a
+// Franchise made on one version can crash the other.
+constexpr const char* HomeName = "home_nhl24plus";
+constexpr const char* HomeName160 = "home_nhl24plus_160";
 
 bool has_setting = false;
 bool active = false;
@@ -73,8 +78,20 @@ fs::path UserFile(const char* name) {
     return Common::FS::GetUserPath(Common::FS::PathType::UserDir) / name;
 }
 
-fs::path Payload() {
+bool IsSupported(const std::string& version) {
+    return version == BaseVersion || version == UpdateVersion;
+}
+
+/// The shipped files both game versions use (nhl24.xml has the patches of each).
+fs::path SharedPayload() {
     return Common::FS::GetExecutableDirectory() / "payload" / "roster";
+}
+
+/// The shipped roster for the game version that is played.
+fs::path Payload() {
+    return game_version == UpdateVersion
+               ? Common::FS::GetExecutableDirectory() / "payload" / "roster_160"
+               : SharedPayload();
 }
 
 bool IsFile(const fs::path& path) {
@@ -148,7 +165,7 @@ std::string CheckGame(const fs::path& eboot) {
         return "the game version is unknown";
     }
     title_id = base->title_id;
-    if (base->app_ver != SupportedVersion) {
+    if (!IsSupported(base->app_ver)) {
         return "game version " + base->app_ver;
     }
     // The emulator lays these over the game.
@@ -159,7 +176,7 @@ std::string CheckGame(const fs::path& eboot) {
         archive += ".zar";
         if (IsDir(update)) {
             const auto info = ReadSfo(update);
-            if (!info || info->app_ver != SupportedVersion) {
+            if (!info || !IsSupported(info->app_ver)) {
                 return "game version " + (info ? info->app_ver : "unknown") + " (update)";
             }
         } else if (IsFile(archive)) {
@@ -258,6 +275,7 @@ struct Places {
     fs::path saves;
     fs::path work;
     fs::path stock_profile;
+    fs::path older_profile; // of NHL24+ on game version 1.00, when 1.60 is played
 
     fs::path Roster() const {
         return saves / "RosterCustom0";
@@ -370,8 +388,38 @@ void ReplaceProfile(const Places& p, const fs::path& from, const Bytes& data, co
     SwapIn(p, "Profile0");
 }
 
-/// Turns the roster on in the NHL24+ profile. A first start takes over a copy of the Stock profile,
-/// which is only read. Returns false when there is no profile yet: the game makes it.
+/// Makes the first NHL24+ profile from a copy of `from`, which is only read.
+bool TakeOverProfile(const Places& p, const fs::path& from) {
+    // "corrupted" is there while the game has a save open, so also after a crash.
+    if (from.empty() || !IsSave(from) || IsFile(from / "sce_sys" / "corrupted")) {
+        return false;
+    }
+    try {
+        const Bytes data = ReadAll(from / "DATA");
+        const Bytes index = ReadAll(from / "INDEX");
+        Bytes new_data, new_index;
+        const auto result = RosterProfile::Patch(data, index, new_data, new_index);
+        if (result == "already" && RosterProfile::UsesCustomSlot0(data, index)) {
+            new_data = data;
+            new_index = index;
+        } else if (!result.empty()) {
+            LOG_WARNING(Config, "Edition: profile not copied: {}", result);
+            return false;
+        }
+        ReplaceProfile(p, from, new_data, new_index);
+    } catch (const std::exception& e) {
+        // The game can still make a profile of its own.
+        LOG_WARNING(Config, "Edition: profile not copied: {}", e.what());
+        return IsDir(p.Profile());
+    }
+    LOG_INFO(Config, "Edition: first start, NHL24+ profile made from a copy of {}",
+             PathToUTF8String(from));
+    return true;
+}
+
+/// Turns the roster on in the NHL24+ profile. A first start takes over a copy of the NHL24+ profile
+/// from game version 1.00 (only on 1.60) or of the Stock profile. Returns false when there is no
+/// profile yet: the game makes it.
 bool ActivateRoster(const Places& p) {
     Bytes data, index, new_data, new_index;
     if (IsSave(p.Profile())) {
@@ -395,29 +443,7 @@ bool ActivateRoster(const Places& p) {
         LOG_WARNING(Config, "Edition: the NHL24+ profile is incomplete and left as it is");
         return true;
     }
-    // "corrupted" is there while the game has a save open, so also after a crash.
-    if (!IsSave(p.stock_profile) || IsFile(p.stock_profile / "sce_sys" / "corrupted")) {
-        return false;
-    }
-    try {
-        data = ReadAll(p.stock_profile / "DATA");
-        index = ReadAll(p.stock_profile / "INDEX");
-        const auto result = RosterProfile::Patch(data, index, new_data, new_index);
-        if (result == "already" && RosterProfile::UsesCustomSlot0(data, index)) {
-            new_data = data;
-            new_index = index;
-        } else if (!result.empty()) {
-            LOG_WARNING(Config, "Edition: Stock profile not copied: {}", result);
-            return false;
-        }
-        ReplaceProfile(p, p.stock_profile, new_data, new_index);
-    } catch (const std::exception& e) {
-        // The game can still make a profile of its own.
-        LOG_WARNING(Config, "Edition: Stock profile not copied: {}", e.what());
-        return IsDir(p.Profile());
-    }
-    LOG_INFO(Config, "Edition: first start, NHL24+ profile made from a copy of the Stock profile");
-    return true;
+    return TakeOverProfile(p, p.older_profile) || TakeOverProfile(p, p.stock_profile);
 }
 
 void ShowMissing() {
@@ -441,12 +467,12 @@ void Choose(const fs::path& eboot) {
     }
     why_stock = CheckGame(eboot);
     if (why_stock.starts_with("game version")) {
-        Later(true, fmt::format("The NHL24+ roster and salary cap rules don't work with game "
-                                "version {} yet, so you get the stock game. We are working on it.",
+        Later(true, fmt::format("The NHL24+ roster and salary cap rules only work with game "
+                                "versions 1.00 and 1.60. This is {}, so you get the stock game.",
                                 game_version));
     }
     if (why_stock.empty()) {
-        active = IsSave(Payload()) && IsFile(Payload() / "nhl24.xml");
+        active = IsSave(Payload()) && IsFile(SharedPayload() / "nhl24.xml");
         if (active) {
             std::error_code ec;
             // Made here, so the user list doesn't offer to move old shadPS4 saves into it.
@@ -494,7 +520,11 @@ void PrepareSaves() {
         active = true;
         const Places p{.saves = user / "savedata" / title_id,
                        .work = user / "nhl24plus",
-                       .stock_profile = stock / "savedata" / title_id / "Profile0"};
+                       .stock_profile = stock / "savedata" / title_id / "Profile0",
+                       .older_profile = game_version == UpdateVersion
+                                            ? UserFile(HomeName) / id / "savedata" / title_id /
+                                                  "Profile0"
+                                            : fs::path{}};
         std::error_code ec;
         fs::create_directories(p.saves, ec);
         fs::create_directories(p.work, ec);
@@ -537,7 +567,7 @@ bool HasSaves(const fs::path& home) {
 }
 
 /// Stock saves that use a custom roster (our own roster from the old launcher, or one made in the
-/// game). Our roster was built on game version 1.00 and crashes Franchise on 1.60.
+/// game). One made on game version 1.00 crashes Franchise on 1.60, which numbers players differently.
 bool StockUsesCustomRoster() {
     std::error_code ec;
     const auto home = UserFile("home");
@@ -592,8 +622,9 @@ void CheckSaves() {
     }
     try {
         const auto stamp = UserFile("saves_version.txt");
-        const std::array<fs::path, 2> homes{UserFile("home"), UserFile("home_nhl24plus")};
-        const bool saves = HasSaves(homes[0]) || HasSaves(homes[1]);
+        const std::array<fs::path, 3> homes{UserFile("home"), UserFile(HomeName),
+                                            UserFile(HomeName160)};
+        const bool saves = std::ranges::any_of(homes, HasSaves);
         std::string old;
         if (std::ifstream in{stamp}) {
             std::getline(in, old);
@@ -602,7 +633,7 @@ void CheckSaves() {
             }
         }
         if (old.empty() && saves) {
-            old = SupportedVersion; // saves from before this was written: made on the base game
+            old = BaseVersion; // saves from before this was written: made on the base game
         }
         if (old == game_version) {
             return;
@@ -630,11 +661,14 @@ void CheckSaves() {
         const auto temp = UserFile("saves_version.txt.tmp");
         WriteAll(temp, game_version.data(), game_version.size());
         Rename(temp, stamp);
-        if (game_version != SupportedVersion && saves && StockUsesCustomRoster()) {
+        if (game_version != BaseVersion && saves && StockUsesCustomRoster()) {
             Later(true, fmt::format("The Stock saves use a custom roster, which can crash Franchise "
                                     "on game version {}", game_version));
+            if (active) {
+                return; // NHL24+ has saves and a roster of its own for this version
+            }
             Show(SDL_MESSAGEBOX_WARNING,
-                 fmt::format("Your saves use a custom roster made for game version 1.00. On this "
+                 fmt::format("Your Stock saves use a custom roster made for game version 1.00. On this "
                              "game version ({}) that can crash when you start or load a "
                              "Franchise.\n\nA copy of all your saves was made in the save_backups "
                              "folder, and nothing was changed or deleted.\n\nIf the game crashes, "
@@ -739,14 +773,14 @@ std::optional<fs::path> HomeDir() {
     if (!active) {
         return std::nullopt;
     }
-    return UserFile("home_nhl24plus");
+    return UserFile(game_version == UpdateVersion ? HomeName160 : HomeName);
 }
 
 std::optional<fs::path> PatchFile() {
     if (!active) {
         return std::nullopt;
     }
-    return Payload() / "nhl24.xml";
+    return SharedPayload() / "nhl24.xml";
 }
 
 bool SkipsPatch(const std::string& name) {
@@ -763,7 +797,8 @@ bool SkipsPatch(const std::string& name) {
 
 std::string Describe() {
     if (active) {
-        return "NHL24+ (saves in user/home_nhl24plus)";
+        return fmt::format("NHL24+ (saves in user/{})",
+                           game_version == UpdateVersion ? HomeName160 : HomeName);
     }
     return why_stock.empty() ? "stock" : "stock, though NHL24+ is selected: " + why_stock;
 }

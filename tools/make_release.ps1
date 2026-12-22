@@ -60,16 +60,24 @@ foreach ($d in 'msvcp140.dll','msvcp140_atomic_wait.dll','vcruntime140.dll','vcr
 Copy-Item (Join-Path $repo 'LICENSE') $stage
 Copy-Item (Join-Path $repo 'docs\PACKAGE_README.txt') (Join-Path $stage 'README.txt')
 "NHL 24+ v$ver" | Set-Content (Join-Path $stage 'VERSION.txt') -Encoding ascii
-# Roster the NHL24+ edition loads: payload\roster (nhl24.exe: src/core/edition.cpp Payload())
+# Rosters the NHL24+ edition loads: payload\roster (game 1.00) and payload\roster_160 (game 1.60) (nhl24.exe: src/core/edition.cpp Payload())
 foreach ($f in 'DATA','INDEX','NAME','nhl24.xml','sce_sys\icon0.png','sce_sys\param.sfo') {
   if (-not (Test-Path (Join-Path $assets "payload\roster\$f"))) { throw "payload\roster\$f is missing in $assets" }
+}
+foreach ($f in 'DATA','INDEX','NAME','sce_sys\icon0.png','sce_sys\param.sfo') {
+  if (-not (Test-Path (Join-Path $assets "payload\roster_160\$f"))) { throw "payload\roster_160\$f is missing in $assets" }
+}
+# Each roster file says which game version its player numbers are for (roster_project\scratch\v160\renumber160.py).
+foreach ($r in @('roster', '1.00'), @('roster_160', '1.60')) {
+  $head = [IO.File]::ReadAllBytes((Join-Path $assets "payload\$($r[0])\DATA"))[60..63]
+  if ([Text.Encoding]::ASCII.GetString([byte[]]$head) -ne $r[1]) { throw "payload\$($r[0])\DATA is not the $($r[1]) roster" }
 }
 Copy-Item (Join-Path $assets 'payload') $stage -Recurse
 # Stock-game default patch (replay-freeze fix): user\patches\nhl24.xml. The NHL24+ edition uses payload\roster\nhl24.xml.
 New-Item -ItemType Directory -Path (Join-Path $stage 'user\patches') -Force | Out-Null
 Copy-Item (Join-Path $assets 'ship\user\patches\nhl24.xml') (Join-Path $stage 'user\patches\nhl24.xml')
 # never ship settings, saves, backups
-foreach ($bad in 'user\config.json','user\nhlplus.json','user\home','user\home_nhl24plus','user\users.json') { $p = Join-Path $stage $bad; if (Test-Path $p) { Remove-Item $p -Recurse -Force } }
+foreach ($bad in 'user\config.json','user\nhlplus.json','user\home','user\home_nhl24plus','user\home_nhl24plus_160','user\users.json') { $p = Join-Path $stage $bad; if (Test-Path $p) { Remove-Item $p -Recurse -Force } }
 Get-ChildItem $stage -Recurse -File | Where-Object { $_.Name -match '\.(bak|orig|scan)' } | ForEach-Object { Remove-Item $_.FullName -Force; Write-Host "note  removed $($_.Name)" }
 
 # 4. zip (forward slashes, recomplauncher.json at the top)
