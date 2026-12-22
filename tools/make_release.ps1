@@ -42,7 +42,11 @@ $text = [Text.Encoding]::GetEncoding(28591).GetString($bytes)
 $bytes = $null
 if ($TestOnly -and $Publish) { throw '-TestOnly can never be published.' }
 if ($TestOnly) { Write-Host 'note  TEST ONLY: exe version not checked' }
-elseif ($text.IndexOf("nhl24plus v$ver") -lt 0) { throw "The exe does not contain 'nhl24plus v$ver': it was built before the version change. Do the PGO rebuild first." }
+else {
+  # The whole version: 'v0.2.1-beta' must not accept 'v0.2.1-beta-dev'.
+  $found = @([regex]::Matches($text, 'nhl24plus v[0-9][0-9A-Za-z.+-]*') | ForEach-Object { $_.Value } | Select-Object -Unique)
+  if ($found.Count -ne 1 -or $found[0] -cne "nhl24plus v$ver") { throw "The exe says '$($found -join "', '")', not 'nhl24plus v$ver'. Copy src\common\port_version.h to the build source and do the PGO rebuild first." }
+}
 $text = $null
 if (-not $TestOnly) { Ok "exe contains 'nhl24plus v$ver'" }
 

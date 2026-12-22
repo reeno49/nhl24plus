@@ -638,8 +638,8 @@ void CheckSaves() {
                              "game version ({}) that can crash when you start or load a "
                              "Franchise.\n\nA copy of all your saves was made in the save_backups "
                              "folder, and nothing was changed or deleted.\n\nIf the game crashes, "
-                             "set the game up again in RecompLauncher without the update to go back "
-                             "to 1.00. Your saves are fine there.",
+                             "set the game up again in RecompLauncher and tick \"Remove the 1.60 "
+                             "update\" to go back to 1.00.",
                              game_version)
                      .c_str());
         }

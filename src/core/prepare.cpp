@@ -279,7 +279,16 @@ void TurnOffUpdate() {
         return;
     }
     const auto off = FreeName("game_files-UPDATE.off");
-    fs::rename(update, off, ec);
+    // Something like a virus scanner can hold a file open for a moment, so it's tried for a while.
+    for (int i = 0; i < 20; i++) {
+        if (i != 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds{500});
+        }
+        fs::rename(update, off, ec);
+        if (!ec) {
+            break;
+        }
+    }
     if (ec) {
         Fail("Couldn't turn off the 1.60 update (the game_files-UPDATE folder). Close the game and "
              "any window showing that folder, then try again.");
@@ -704,13 +713,13 @@ void CheckUpdateMatches(const UpdateInput& u, const std::string& base_title_id) 
     }
 }
 
-/// Puts the 1.60 update beside the game, or takes it away. `game_given`: the player picked a game in
-/// this run, so a missing update means "no update". Without a game the run only confirms what is
-/// there, and an update that is there stays.
-void ApplyUpdate(Stamp& s, UpdateInput* u, bool game_given, double lo, double hi) {
+/// Puts the 1.60 update beside the game, or takes it away. `remove`: the player ticked "Remove the
+/// 1.60 update". Without the tick an update that is there stays, also when no update file was given:
+/// RecompLauncher leaves the file out once the player has deleted or moved it.
+void ApplyUpdate(Stamp& s, UpdateInput* u, bool remove, double lo, double hi) {
     if (!u) {
-        if (game_given && s.has_update) {
-            LOG_INFO(Loader, "The 1.60 update was left out: playing 1.00");
+        if (remove && s.has_update) {
+            LOG_INFO(Loader, "The 1.60 update was removed: playing 1.00");
             s.has_update = false; // Finish() sets the folder aside, renamed
         }
         return;
@@ -784,9 +793,6 @@ void RunChecked(const std::optional<fs::path>& picked, const std::optional<fs::p
         up.emplace();
         CheckUpdate(*up, *update);
     }
-    // "Remove the 1.60 update": set it aside (renamed, never deleted).
-    const bool remove_update = g_remove_update;
-    const bool game_given = picked.has_value();
 
     // The game is already set up (or only the update changes): finish with the stamp as it is.
     const auto already_built = [&] {
@@ -798,11 +804,10 @@ void RunChecked(const std::optional<fs::path>& picked, const std::optional<fs::p
         const bool had = s.has_update;
         const bool same = up && s.has_update && s.update_content_id == up->info.content_id &&
                           s.update_pkg_size == up->size;
-        // A change to the update means the setup isn't finished until it is done.
-        if (up ? !same : ((game_given || remove_update) && had)) {
-            RemoveFile(StampFile());
-        }
-        ApplyUpdate(s, up ? &*up : nullptr, game_given || remove_update, 0.02, 0.98);
+        // The old stamp stays until Finish() replaces it. The game itself isn't touched here, so when
+        // the update can't be changed the player still has a working setup, and can try again without
+        // the game's package. SettleUpdate() sorts out an update folder that doesn't match.
+        ApplyUpdate(s, up ? &*up : nullptr, g_remove_update, 0.02, 0.98);
         Finish(s);
         const bool unchanged = s.has_update == had && !(up && !same);
         std::cout << (unchanged ? "progress 1 Already built" : "progress 1 Ready to play")
@@ -877,7 +882,7 @@ void RunChecked(const std::optional<fs::path>& picked, const std::optional<fs::p
             s.update_pkg_size = stamp->update_pkg_size;
             s.update_files = stamp->update_files;
         }
-        ApplyUpdate(s, up ? &*up : nullptr, true, 0.86, 0.98);
+        ApplyUpdate(s, up ? &*up : nullptr, g_remove_update, 0.86, 0.98);
         Finish(s);
     }
     std::cout << "progress 1 Ready to play" << std::endl;

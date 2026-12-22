@@ -6,6 +6,8 @@ What changed for players in each version. Newest first.
 
 ### Fixed
 - Linux (Wine/Proton): the game no longer gets stuck on "Checking" after the title screen.
+- Setting up again keeps the 1.60 update, even if you deleted its .pkg. Only the new "Remove the 1.60 update?" tick takes it off.
+- If the 1.60 update can't be removed or added, your setup stays usable and you can simply try again.
 
 ### New
 - "Remove the 1.60 update?" tick in setup, to go back to game version 1.00. Nothing is deleted.

@@ -1,19 +1,24 @@
-**Early beta.** NHL 24+ now installs and runs through [RecompLauncher](https://recomplauncher.com). The old custom launcher is gone from this build.
+**Early beta.** A smaller update with fixes. Install or update it through [RecompLauncher](https://recomplauncher.com).
 
 ## What is new
-- Install from RecompLauncher with Easy Setup: pick your NHL 24 .pkg or an extracted folder
-- Settings page in RecompLauncher (display, frame rate, language, volume, fixes)
-- **Stock** and **NHL24+** (updated rosters) editions in one install, each with its own saves. Setup asks "Start with updated rosters?" (off = Stock). Switch any time in Settings.
-- Optional 1.60 update (Stock only for now). Saves are copied before the version changes.
-- Easier bug reports: send the newest `.log` from "Open logs folder". Your Windows user name is hidden.
-- Fix for the freeze in replays, also on 1.60
+- **Linux (Wine/Proton):** the game no longer gets stuck on "Checking" after the title screen
+- **Going back from 1.60:** tick "Remove the 1.60 update?" in setup to play version 1.00 again. The update is renamed, not deleted, and your saves are kept
+- Setting up again keeps the 1.60 update unless you tick that box
+- The window title shows which version you are running
+- Setup and settings texts are in plainer words
+- The Language list only shows languages NHL 24 has
+- Logs say more about what went wrong, and hide email addresses as well as your Windows user name
+
+## Updating from 0.2.0
+- Your saves and settings stay as they are
+- RecompLauncher may ask about the new "Remove the 1.60 update?" option. Leave it off if you never added the 1.60 update
+- If you turned 1.60 off by renaming its folder, tick "Remove the 1.60 update?" once so it doesn't come back
 
 ## Known issues
-- Stuck at the opening faceoff: turn **Reduce stutter** off
+- Stuck at the opening faceoff: turn **Reduce stutter** off. This doesn't fix it for everyone
 - Some players occasionally wear black helmets instead of their team colour
 - Some stutter in the first minutes while shaders compile
-- NHL24+ roster and salary cap don't work with 1.60 yet
-- The 1.60 update is experimental. There is no undo button yet: to go back to 1.00, close the game and rename the folder `game_files-UPDATE` to `game_files-UPDATE.off` in the install folder
+- The 1.60 update is experimental and plays with the original rosters only. The NHL24+ roster and salary cap don't work with it yet
 - First start of NHL24+ with a new profile asks for a restart
 - Online play is not working; Windows may warn about the unsigned download
 
