@@ -1,25 +1,23 @@
-**Early beta.** A smaller update with fixes. Install or update it through [RecompLauncher](https://recomplauncher.com).
+**Early beta.** NHL24+ now works with the 1.60 update. Install or update it through [RecompLauncher](https://recomplauncher.com).
 
 ## What is new
-- **Linux (Wine/Proton):** the game no longer gets stuck on "Checking" after the title screen
-- **Going back from 1.60:** tick "Remove the 1.60 update?" in setup to play version 1.00 again. The update is renamed, not deleted, and your saves are kept. The tick stays on, so turn it off before you add 1.60 again
-- Setting up again keeps the 1.60 update unless you tick that box
-- The window title shows which version you are running
-- Setup and settings texts are in plainer words
-- The Language list only shows languages NHL 24 has
-- Logs say more about what went wrong, and hide email addresses as well as your user name, on Linux too
+- **NHL24+ on 1.60:** the updated rosters and the new salary cap now work on game version 1.60 as well as 1.00. The right roster is picked by itself
+- **Separate saves:** NHL24+ keeps its own saves for 1.60, so your 1.00 Franchises stay as they are and are still there when you go back
+- Cleaned up some damaged data inside the NHL24+ roster file. Players, teams and contracts are unchanged
 
-## Updating from 0.2.0
+## Updating from 0.2.1
 - Your saves and settings stay as they are
-- RecompLauncher may ask about the new "Remove the 1.60 update?" option. Leave it off if you never added the 1.60 update
-- If you turned 1.60 off by renaming its folder, tick "Remove the 1.60 update?" once so it doesn't come back
+- **Already on 1.60 with NHL24+ picked?** Until now you got the original rosters there. After updating you get NHL24+ with new, separate saves. Your old saves aren't gone: set **Rosters** to **Stock** to play them
+- A Franchise started on 1.00 doesn't show up on 1.60, and roster changes you made in the game on 1.00 don't carry over
+- The 1.60 update is still optional. If you're happy on 1.00, you don't need it
 
 ## Known issues
+- NHL24+ on 1.60 is new. Starting a Franchise works, but later seasons haven't been played through on 1.60 yet
+- Opening Franchise can pause for a while the first time. Give it a moment
 - Stuck at the opening faceoff: turn **Reduce stutter** off. This doesn't fix it for everyone
 - Some players occasionally wear black helmets instead of their team colour
 - Some stutter in the first minutes while shaders compile
 - After going back from 1.60 to 1.00, the game may ask you to make a new profile
-- The 1.60 update is experimental and plays with the original rosters only. The NHL24+ roster and salary cap don't work with it yet
 - First start of NHL24+ with a new profile asks for a restart
 - Online play is not working; Windows may warn about the unsigned download
 
