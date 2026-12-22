@@ -18,6 +18,7 @@
 - Stuck at the opening faceoff: turn **Reduce stutter** off. This doesn't fix it for everyone
 - Some players occasionally wear black helmets instead of their team colour
 - Some stutter in the first minutes while shaders compile
+- After going back from 1.60 to 1.00, the game may ask you to make a new profile
 - The 1.60 update is experimental and plays with the original rosters only. The NHL24+ roster and salary cap don't work with it yet
 - First start of NHL24+ with a new profile asks for a restart
 - Online play is not working; Windows may warn about the unsigned download

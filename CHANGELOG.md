@@ -2,7 +2,7 @@
 
 What changed for players in each version. Newest first.
 
-## 0.2.1-beta (not released yet)
+## 0.2.1-beta (2026-12-22)
 
 ### Fixed
 - Linux (Wine/Proton): the game no longer gets stuck on "Checking" after the title screen.
