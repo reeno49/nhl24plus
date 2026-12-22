@@ -1,0 +1,34 @@
+# Changelog
+
+What changed for players in each version. Newest first.
+
+## 0.2.1-beta (not released yet)
+
+### Fixed
+- Linux (Wine/Proton): the game no longer gets stuck on "Checking" after the title screen.
+
+### New
+- "Remove the 1.60 update?" tick in setup, to go back to game version 1.00. Nothing is deleted.
+- The window title shows which version you are running.
+- Logs are more useful for bug reports: they note Wine/Proton, when saves open and close, and freezes in the last run.
+- Logs hide more personal details, including email addresses.
+
+### Changed
+- Setup and settings texts are in plainer words.
+- The Language list only shows languages NHL 24 has.
+- Starting the game before setup now tells you to use RecompLauncher.
+- The old custom launcher files are gone.
+
+## 0.2.0-beta (2026-12-19)
+
+### New
+- Installs and runs through RecompLauncher, with Easy Setup and a settings page. This replaces the old custom launcher.
+- Stock and NHL24+ (updated rosters) in one install, each with its own saves.
+- Optional 1.60 update, with the original rosters only. Saves are copied before the game version changes.
+- Easier bug reports: send the newest log from "Open logs folder". Your Windows user name is hidden.
+
+### Fixed
+- Freeze in replays, now also on game version 1.60.
+
+## 0.1.1-beta (2026-12-17) and 0.1-beta (2026-12-15)
+- First public versions, with the old custom launcher.
