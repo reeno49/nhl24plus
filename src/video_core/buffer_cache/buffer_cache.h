@@ -141,6 +141,8 @@ private:
 
     /// nhlport: whether a texel-buffer read at a CMASK address really reads that CMASK.
     bool IsRealCmaskRead(VAddr device_addr, u32 size);
+    /// nhlport: the same for HTILE. Its padding isn't tracked, so only clear mismatches count.
+    bool IsRealHtileRead(VAddr device_addr, u32 size);
 
     enum class SyncOutcome : u8 { None, Meta, Filtered, Outside, Copy };
     struct SyncMemoEntry {

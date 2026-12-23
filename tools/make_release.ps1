@@ -65,6 +65,9 @@ foreach ($f in 'DATA','INDEX','NAME','nhl24.xml','sce_sys\icon0.png','sce_sys\pa
   if (-not (Test-Path (Join-Path $assets "payload\roster\$f"))) { throw "payload\roster\$f is missing in $assets" }
 }
 Copy-Item (Join-Path $assets 'payload') $stage -Recurse
+# This version plays 1.60 with the original rosters only, so the 1.60 roster stays out.
+$r160 = Join-Path $stage 'payload\roster_160'
+if (Test-Path $r160) { Remove-Item $r160 -Recurse -Force; Write-Host 'note  payload\roster_160 left out' }
 # Stock-game default patch (replay-freeze fix): user\patches\nhl24.xml. The NHL24+ edition uses payload\roster\nhl24.xml.
 New-Item -ItemType Directory -Path (Join-Path $stage 'user\patches') -Force | Out-Null
 Copy-Item (Join-Path $assets 'ship\user\patches\nhl24.xml') (Join-Path $stage 'user\patches\nhl24.xml')

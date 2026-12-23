@@ -1257,11 +1257,26 @@ bool BufferCache::IsRealCmaskRead(VAddr device_addr, u32 size) {
     return real || !strict;
 }
 
+bool BufferCache::IsRealHtileRead(VAddr device_addr, u32 size) {
+    const u32 min_size = texture_cache.MetaSize(device_addr);
+    const bool real = min_size == 0 || (size >= min_size && size <= u64(min_size) * 16 + 64_KB);
+    static std::atomic<u64> num_reads{0};
+    const u64 n = num_reads.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 20 || (!real && n <= 2000) || n % 100000 == 0) {
+        LOG_INFO(Render_Vulkan,
+                 "nhlport: HTILE read #{} {} @ {:#x} cs {:#x}: binds {} bytes, at least {} ({})", n,
+                 real ? "real" : "STALE, data left alone", device_addr, reader_hash, size, min_size,
+                 texture_cache.DescribeMeta(device_addr));
+    }
+    return real;
+}
+
 bool BufferCache::SynchronizeMemoryFromImage(const Buffer* arena, VAddr device_addr, u32 size) {
     sync_outcome = SyncOutcome::Outside; // nhlport stage 11b (refined below)
     bool meta_seen = false;
     auto type = texture_cache.IsMeta(device_addr);
-    if (type == TextureCache::MetaType::CMask && !IsRealCmaskRead(device_addr, size)) {
+    if ((type == TextureCache::MetaType::CMask && !IsRealCmaskRead(device_addr, size)) ||
+        (type == TextureCache::MetaType::HTile && !IsRealHtileRead(device_addr, size))) {
         texture_cache.DropMeta(device_addr);
         type.reset();
     }

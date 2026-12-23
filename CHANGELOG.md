@@ -7,7 +7,9 @@ What changed for players in each version. Newest first.
 ### Fixed
 - Fixed graphics mistakes that are a likely cause of long freezes and the "Device lost" crash during games.
 - Changing the size of the game window no longer risks freezing or crashing the game.
-- Creation Zone no longer crashes in NHL24+ when you open Create Player. You still can't add your own skaters or goalies there: the updated rosters already use up the game's limit for created players. Set Rosters to Stock to create players.
+- Sticks and triggers react a little sooner: the game no longer smooths a real controller as if it were a keyboard.
+- Two players on one PC: the second player's triggers should no longer stop working partway through a game.
+- Creation Zone no longer crashes in NHL24+ when you open Create Player. You still can't add your own skaters or goalies there: the updated rosters already use up the game's limit for created players. Set Rosters to Stock to create players. If you changed the roster in the game, you keep your own copy and this fix doesn't reach it.
 - A new Franchise in NHL24+ now gets the updated draft picks (it used to get the original ones). Franchises already started keep theirs.
 - Cleaned up some damaged data inside the NHL24+ roster file. Players, teams and contracts are unchanged.
 

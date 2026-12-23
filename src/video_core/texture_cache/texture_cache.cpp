@@ -1039,8 +1039,12 @@ ImageView& TextureCache::FindDepthTarget(ImageId image_id, const ImageDesc& desc
 
     // Register meta data for this depth buffer
     if (desc.info.meta_info.htile_addr) {
+        // 4 bytes for every 8x8 tile, without the padding the surface may have.
+        const u32 tiles_x = (desc.info.size.width + 7) / 8;
+        const u32 tiles_y = (desc.info.size.height + 7) / 8;
+        const u32 htile_size = tiles_x * tiles_y * 4;
         LinkMeta(image, MetaType::HTile, desc.info.meta_info.htile_addr,
-                 image.info.meta_info.htile_clear_mask);
+                 image.info.meta_info.htile_clear_mask, htile_size);
     }
 
     // If there is a stencil attachment, link depth and stencil.
