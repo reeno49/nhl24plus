@@ -8,6 +8,7 @@ What changed for players in each version. Newest first.
 - NHL24+ (updated rosters and salary cap) now works with the 1.60 update. The game picks the right roster for your version by itself.
 - On 1.60, NHL24+ keeps its own saves, separate from 1.00.
 - If you already play 1.60 with NHL24+ picked, you got the original rosters until now. Those saves are still there: set Rosters to Stock to play them.
+- Saved shaders now load faster when the game starts. How much depends on your PC. Your old saved shaders are moved into one file the first time you start.
 
 ### Fixed
 - Cleaned up some damaged data inside the NHL24+ roster file. Players, teams and contracts are unchanged.

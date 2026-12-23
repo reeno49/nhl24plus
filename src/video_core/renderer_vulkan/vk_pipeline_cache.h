@@ -7,6 +7,8 @@
 #include <cstring>
 #include <memory>
 #include <optional>
+#include <span>
+#include <unordered_map>
 #include <variant>
 #include <tsl/robin_map.h>
 #include "shader_recompiler/profile.h"
@@ -88,15 +90,15 @@ struct Program {
         for (u32 i = 0; i < spec_memo->count; ++i) {
             const auto& m = spec_memo->e[i];
             if (m.size_dw == n && m.start == start && m.pgm_base == base &&
-                std::memcmp(m.ud.data(), ud.data(), n * sizeof(u32)) == 0 &&
-                m.runtime_info == rt && m.perm_idx < modules.size()) {
+                std::memcmp(m.ud.data(), ud.data(), n * sizeof(u32)) == 0 && m.runtime_info == rt &&
+                m.perm_idx < modules.size()) {
                 return m.perm_idx;
             }
         }
         return std::nullopt;
     }
-    void RecordSpecMemo(const Shader::RuntimeInfo& rt, Shader::Backend::Bindings start,
-                        VAddr base, const std::vector<u32>& ud, u32 perm_idx) {
+    void RecordSpecMemo(const Shader::RuntimeInfo& rt, Shader::Backend::Bindings start, VAddr base,
+                        const std::vector<u32>& ud, u32 perm_idx) {
         if (!spec_memo) {
             spec_memo = std::make_unique<SpecMemo>();
         }
@@ -141,10 +143,6 @@ public:
     void WarmUp();
     void Sync();
 
-    bool LoadComputePipeline(Serialization::Archive& ar);
-    bool LoadGraphicsPipeline(Serialization::Archive& ar);
-    bool LoadPipelineStage(Serialization::Archive& ar, size_t stage);
-
     const GraphicsPipeline* GetGraphicsPipeline(const DrawIndirectParams params = {});
 
     const ComputePipeline* GetComputePipeline();
@@ -164,6 +162,22 @@ public:
     }
 
 private:
+    struct PreloadedStage {
+        const Shader::Info* info{};
+        vk::ShaderModule module{};
+        Shader::Gcn::FetchShaderData fetch_shader{};
+    };
+    using PreloadedStages = std::unordered_map<u64, std::optional<PreloadedStage>>;
+    struct PreloadJob;
+
+    void CreateDriverCache(std::span<const u8> data);
+    bool PrepareComputePipeline(Serialization::Archive& ar, PreloadedStages& stages,
+                                PreloadJob& job);
+    bool PrepareGraphicsPipeline(Serialization::Archive& ar, PreloadedStages& stages,
+                                 PreloadJob& job);
+    const PreloadedStage* LoadPipelineStage(PreloadedStages& stages, u64 perm_hash);
+    void BuildPreloadJob(PreloadJob& job);
+
     bool RefreshGraphicsKey();
     bool RefreshGraphicsStages();
     bool RefreshComputeKey();
