@@ -14,8 +14,10 @@
 //   NHLPORT_FIRST_SHELF  exact picture matches are looked up in the page of their start address only
 //   NHLPORT_DESC_MEMO    finished picture descriptions are kept, keyed by the raw guest registers
 //
-// Values: 0 / unset = off, 1 = on, "alt" = flips during play, "verify" = old and new way both run,
+// Values: 1 / unset = on, 0 = off, "alt" = flips during play, "verify" = old and new way both run,
 // the old answer is used and differences are counted.
+// On by default since 2026-12-22: 0 differences in 226M lookups, about 10% less CPU time per draw
+// in busy scenes of one match.
 //
 // With "alt", time is cut into 2 second steps and the switches follow a four step pattern in which
 // only one of them changes at a time: none, first, both, second. Each is on half of the time, so
@@ -28,8 +30,8 @@ enum class Mode : u32 { Off, On, Alt, Verify };
 inline Mode ParseMode(const char* name) {
     const char* v = std::getenv(name);
     const std::string_view s{v ? v : ""};
-    if (s == "1") {
-        return Mode::On;
+    if (s == "0") {
+        return Mode::Off;
     }
     if (s == "alt") {
         return Mode::Alt;
@@ -37,7 +39,7 @@ inline Mode ParseMode(const char* name) {
     if (s == "verify") {
         return Mode::Verify;
     }
-    return Mode::Off;
+    return Mode::On;
 }
 
 inline const Mode first_shelf_mode = ParseMode("NHLPORT_FIRST_SHELF");
