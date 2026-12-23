@@ -1636,6 +1636,31 @@ void Rasterizer::ResetBindings(bool is_compute) {
     desc_memo.NextDraw();
 }
 
+/// nhlport: whether a compute shader has the shape of a metadata clear: one constant buffer read,
+/// one buffer written, no images, at least 64 threads per group. Metadata surfaces are only known
+/// by address, and NHL 24 reuses that memory while the old surface is still cached, so an
+/// unrelated shader writing there used to be skipped. Skipping one that prepares the arguments of
+/// a later indirect dispatch can hang the GPU ("Device lost"). The dispatch size is not looked at:
+/// this also runs for indirect dispatches, where the registers do not hold it.
+/// NHLPORT_META_STRICT=0 goes back to matching on the address alone.
+static bool HasMetaClearShape(const Shader::Info& info, u32 threads_per_group) {
+    static const bool strict = [] {
+        const char* env = std::getenv("NHLPORT_META_STRICT");
+        return !env || env[0] != '0';
+    }();
+    if (!strict) {
+        return true;
+    }
+    u32 num_read = 0;
+    u32 num_written = 0;
+    for (const auto& desc : info.buffers) {
+        if (!desc.IsSpecial()) {
+            ++(desc.is_written ? num_written : num_read);
+        }
+    }
+    return info.images.empty() && num_written == 1 && num_read <= 1 && threads_per_group >= 64;
+}
+
 bool Rasterizer::IsComputeMetaClear(const Pipeline* pipeline) {
     if (!pipeline->IsCompute()) {
         return false;
@@ -1661,8 +1686,29 @@ bool Rasterizer::IsComputeMetaClear(const Pipeline* pipeline) {
     // operation so use it as a heuristic for metadata writes that are probably not clears.
     if (!info.has_bitwise_xor) {
         // Assume if a shader writes metadata without address calculation, it is a clear shader.
+        const auto& cs_regs = liverpool->GetCsRegs();
+        const u32 threads_per_group = u32(cs_regs.num_thread_x.full) *
+                                      u32(cs_regs.num_thread_y.full) *
+                                      u32(cs_regs.num_thread_z.full);
+        const bool clear_shape = HasMetaClearShape(info, threads_per_group);
         for (const auto& desc : info.buffers) {
             const VAddr address = desc.GetSharp(info).base_address;
+            if (!clear_shape) {
+                if (!desc.IsSpecial() && desc.is_written && texture_cache.IsMeta(address)) {
+                    // The memory now holds something else: forget the surface and run the shader.
+                    static std::atomic<u64> num_kept{0};
+                    const u64 n = num_kept.fetch_add(1, std::memory_order_relaxed) + 1;
+                    if (n <= 40 || n % 500 == 0) {
+                        LOG_INFO(Render_Vulkan,
+                                 "nhlport: kept shader #{} cs {:#x} ({} threads, {} buffers) that "
+                                 "writes to old metadata {:#x} ({})",
+                                 n, info.pgm_hash, threads_per_group, info.buffers.size(), address,
+                                 texture_cache.DescribeMeta(address));
+                    }
+                    texture_cache.DropMeta(address);
+                }
+                continue;
+            }
             if (!desc.IsSpecial() && desc.is_written && texture_cache.ClearMeta(address)) {
                 // Assume all slices were updates
                 LOG_TRACE(Render_Vulkan, "Metadata update skipped");

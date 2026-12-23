@@ -1929,6 +1929,24 @@ void TextureCache::LinkMeta(Image& image, MetaType type, VAddr address, s32 init
     }
 }
 
+void TextureCache::DropMeta(VAddr address) {
+    const auto it = surface_metas.find(address);
+    if (it == surface_metas.end()) {
+        return;
+    }
+    // Take the references back first, so deleting one of these images later can't release an
+    // entry that a new image created at the same address.
+    const MetaType type = it->second.type;
+    image_lru_cache.ForEachItemBelow(gc_tick + 1, [&](Image& image) {
+        VAddr& link = MetaLink(image, type);
+        if (link == address) {
+            link = 0;
+        }
+    });
+    surface_metas.erase(it);
+    ++sync_generation; // IsMeta(address) changed
+}
+
 void TextureCache::UnlinkMeta(Image& image, MetaType type) {
     VAddr& link = MetaLink(image, type);
     if (link == 0) {

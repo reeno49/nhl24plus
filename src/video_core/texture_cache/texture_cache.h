@@ -326,6 +326,9 @@ public:
         return false;
     }
 
+    /// nhlport: forgets a metadata surface whose memory the game now uses for something else.
+    void DropMeta(VAddr address);
+
     /// Updates the state of a slice of the specified metadata surface.
     bool TouchMeta(VAddr address, u32 slice, bool is_clear) {
         auto it = surface_metas.find(address);

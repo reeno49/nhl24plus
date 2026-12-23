@@ -15,6 +15,7 @@ What changed for players in each version. Newest first.
 - Cleaned up some damaged data inside the NHL24+ roster file. Players, teams and contracts are unchanged.
 - A new Franchise in NHL24+ now gets the updated draft picks (it used to get the original ones). Franchises already started keep theirs.
 - Creation Zone no longer crashes in NHL24+ when you open Create Player. You still can't add your own skaters or goalies there: the updated rosters already use up the game's limit for created players. Set Rosters to Stock to create players.
+- Fixed a graphics mistake that is a likely cause of the "Device lost" crash during games.
 
 ## 0.2.1-beta (2026-12-22)
 
