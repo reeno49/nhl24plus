@@ -1082,7 +1082,8 @@ ImageView& TextureCache::FindRenderTarget(ImageId image_id, const ImageDesc& des
 
     // Register meta data for this color buffer
     if (desc.Info().meta_info.cmask_addr) {
-        LinkMeta(image, MetaType::CMask, desc.Info().meta_info.cmask_addr);
+        LinkMeta(image, MetaType::CMask, desc.Info().meta_info.cmask_addr, -1,
+                 desc.Info().meta_info.cmask_size);
     }
 
     if (desc.Info().meta_info.fmask_addr) {
@@ -1875,7 +1876,8 @@ VAddr& TextureCache::MetaLink(Image& image, MetaType type) {
     }
 }
 
-void TextureCache::LinkMeta(Image& image, MetaType type, VAddr address, s32 initial_clear_mask) {
+void TextureCache::LinkMeta(Image& image, MetaType type, VAddr address, s32 initial_clear_mask,
+                            u32 size) {
     VAddr& link = MetaLink(image, type);
     const bool new_link = link != address;
     if (new_link && link != 0) {
@@ -1887,6 +1889,7 @@ void TextureCache::LinkMeta(Image& image, MetaType type, VAddr address, s32 init
     if (inserted) {
         ++sync_generation; // nhlport stage 11b: IsMeta(address) changed
     }
+    it->second.size = size;
     if (new_link) {
         // Counted through image.meta_links rather than info.meta_info: the latter already holds
         // the address for images created from the colour / depth buffer registers, which left

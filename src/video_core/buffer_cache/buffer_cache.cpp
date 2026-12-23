@@ -1233,10 +1233,39 @@ bool BufferCache::SyncTexelFromImage(const Buffer* arena, VAddr device_addr, u32
     return result;
 }
 
+bool BufferCache::IsRealCmaskRead(VAddr device_addr, u32 size) {
+    // Metadata is only known by address, and NHL 24 reuses that memory while the old render target
+    // is still cached. Writing "fully expanded" over whatever lives there now hands the shader
+    // garbage counts, which kept the GPU busy for many seconds ("Device lost" on slower or
+    // stricter systems). The shader that really reads the CMASK binds all of it.
+    static const bool strict = [] {
+        const char* env = std::getenv("NHLPORT_META_STRICT");
+        return !env || env[0] != '0';
+    }();
+    const u32 meta_size = texture_cache.MetaSize(device_addr);
+    const bool real = meta_size == 0 || size == meta_size;
+    if (!real || !texture_cache.IsMetaShaderRead(device_addr)) {
+        static std::atomic<u64> num_reads{0};
+        const u64 n = num_reads.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (n <= 200 || n % 1000 == 0) {
+            LOG_INFO(Render_Vulkan,
+                     "nhlport: CMASK read #{} {} @ {:#x} cs {:#x}: binds {} bytes, CMASK has {} ({})",
+                     n, real ? "real" : "STALE, data left alone", device_addr, reader_hash, size,
+                     meta_size, texture_cache.DescribeMeta(device_addr));
+        }
+    }
+    return real || !strict;
+}
+
 bool BufferCache::SynchronizeMemoryFromImage(const Buffer* arena, VAddr device_addr, u32 size) {
     sync_outcome = SyncOutcome::Outside; // nhlport stage 11b (refined below)
     bool meta_seen = false;
-    if (auto type = texture_cache.IsMeta(device_addr)) {
+    auto type = texture_cache.IsMeta(device_addr);
+    if (type == TextureCache::MetaType::CMask && !IsRealCmaskRead(device_addr, size)) {
+        texture_cache.DropMeta(device_addr);
+        type.reset();
+    }
+    if (type) {
         meta_seen = true;
         sync_outcome = SyncOutcome::Meta;
         if (*type == TextureCache::MetaType::HTile) {

@@ -1948,6 +1948,7 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, Shader::Backend::Binding
                               vsharp.GetSize(), size, stage.pgm_hash);
                 }
                 const u64 t_obtain = P::ProfT(prof);
+                buffer_cache.reader_hash = stage.pgm_hash;
                 const auto [buffer, offset] = buffer_cache.ObtainBuffer(
                     vsharp.base_address, size, desc.is_written, desc.is_formatted);
                 const u64 t_rest = P::BiT();

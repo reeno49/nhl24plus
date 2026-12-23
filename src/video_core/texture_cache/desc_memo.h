@@ -245,6 +245,7 @@ private:
                a.meta_info.fmask_addr == b.meta_info.fmask_addr &&
                a.meta_info.htile_addr == b.meta_info.htile_addr &&
                a.meta_info.htile_clear_mask == b.meta_info.htile_clear_mask &&
+               a.meta_info.cmask_size == b.meta_info.cmask_size &&
                pa.is_volume == pb.is_volume && pa.is_tiled == pb.is_tiled &&
                pa.is_pow2 == pb.is_pow2 && pa.is_block == pb.is_block &&
                pa.is_depth == pb.is_depth && pa.has_stencil == pb.has_stencil &&
