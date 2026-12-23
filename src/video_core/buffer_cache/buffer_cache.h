@@ -139,6 +139,9 @@ private:
     /// nhlport stage 11b: texel-buffer image sync with the "nothing to do" memo + outcome counts.
     bool SyncTexelFromImage(const Buffer* arena, VAddr device_addr, u32 size);
 
+    /// nhlport: whether a texel-buffer read at a CMASK address really reads that CMASK.
+    bool IsRealCmaskRead(VAddr device_addr, u32 size);
+
     enum class SyncOutcome : u8 { None, Meta, Filtered, Outside, Copy };
     struct SyncMemoEntry {
         VAddr addr{};
@@ -150,6 +153,11 @@ private:
     }
     std::array<SyncMemoEntry, SyncMemoSize> sync_memo{}; ///< GPU thread only
     SyncOutcome sync_outcome{SyncOutcome::None};         ///< set by SynchronizeMemoryFromImage
+
+public:
+    u64 reader_hash{}; ///< nhlport: shader whose buffers are being bound (log lines only)
+
+private:
 
     const Vulkan::Instance& instance;
     Vulkan::Scheduler& scheduler;

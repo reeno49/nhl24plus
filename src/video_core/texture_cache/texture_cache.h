@@ -315,6 +315,12 @@ public:
         return false;
     }
 
+    /// nhlport: bytes the metadata surface takes, 0 when not known (only tracked for CMASK).
+    u32 MetaSize(VAddr address) const {
+        const auto it = surface_metas.find(address);
+        return it != surface_metas.end() ? it->second.size : 0;
+    }
+
     /// nhlport: forgets a metadata surface whose memory the game now uses for something else.
     void DropMeta(VAddr address);
 
@@ -487,6 +493,7 @@ private:
         MetaType type;
         s32 clear_mask = -1;
         u32 refs = 0; ///< nhlport: images linked to this metadata surface
+        u32 size = 0; ///< nhlport: bytes, 0 = unknown
         bool shader_read = false; ///< nhlport: a shader reads this surface (coverage masks)
         std::string owner;        ///< nhlport: last image linked (diagnostics)
     };
@@ -496,7 +503,8 @@ private:
     /// its clear state survives the deletion of any one of them. Every image counts once per
     /// metadata type (image.meta_links), so refs == number of live images linked to the entry
     /// and the entry goes away with the last of them (NHLPORT_META_ERASE=1: with the first).
-    void LinkMeta(Image& image, MetaType type, VAddr address, s32 initial_clear_mask = -1);
+    void LinkMeta(Image& image, MetaType type, VAddr address, s32 initial_clear_mask = -1,
+                  u32 size = 0);
     void UnlinkMeta(Image& image, MetaType type);
     void UnlinkMeta(VAddr address);
     static VAddr& MetaLink(Image& image, MetaType type);

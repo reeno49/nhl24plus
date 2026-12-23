@@ -216,6 +216,11 @@ struct ColorBuffer {
         return VAddr(cmask_base_address) << 8;
     }
 
+    /// nhlport: bytes the CMASK takes. Every 128x128 pixel block has 256 tiles of 4 bits.
+    u32 CmaskSize() const {
+        return (cmask_slice.tile_max + 1) * 128u * NumSlices();
+    }
+
     VAddr FmaskAddress() const {
         return VAddr(fmask_base_address) << 8;
     }

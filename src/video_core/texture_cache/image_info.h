@@ -64,6 +64,7 @@ struct ImageInfo {
         VAddr fmask_addr;
         VAddr htile_addr;
         s32 htile_clear_mask = -1;
+        u32 cmask_size = 0; ///< nhlport: bytes, see TextureCache::MetaSize
     } meta_info{};
 
     ImageProperties props;
