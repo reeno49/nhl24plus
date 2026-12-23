@@ -528,7 +528,7 @@ void Rasterizer::PrepareRenderState(const GraphicsPipeline* pipeline) {
         }
         const auto& hint = liverpool->last_cb_extent[cb];
         const u64 t0 = VideoCore::Perf::ProfT(prof_in_draw && VideoCore::Perf::prof_on);
-        std::construct_at(&desc, col_buf, hint);
+        desc_memo.Color(&desc, cb, col_buf, hint);
         image_id = texture_cache.FindImage(desc);
         VideoCore::Perf::ProfSubAdd(prof_in_draw && VideoCore::Perf::prof_on,
                                     VideoCore::Perf::SubTgtFind, t0);
@@ -543,8 +543,8 @@ void Rasterizer::PrepareRenderState(const GraphicsPipeline* pipeline) {
         const auto& hint = liverpool->last_db_extent;
         auto& [image_id, desc] = db_desc;
         const u64 t0 = VideoCore::Perf::ProfT(prof_in_draw && VideoCore::Perf::prof_on);
-        std::construct_at(&desc, regs.depth_buffer, regs.depth_view, regs.depth_control,
-                          htile_address, hint);
+        desc_memo.Depth(&desc, regs.depth_buffer, regs.depth_view, regs.depth_control,
+                        htile_address, hint);
         image_id = texture_cache.FindImage(desc);
         VideoCore::Perf::ProfSubAdd(prof_in_draw && VideoCore::Perf::prof_on,
                                     VideoCore::Perf::SubTgtFind, t0);
@@ -1428,14 +1428,14 @@ void Rasterizer::LogDrawTrace(const char* kind, const void* pipeline, const Shad
         const auto& i = texture_cache.GetImage(image_id).info;
         const VAddr cmask = liverpool->regs.color_buffers[cb].CmaskAddress();
         line += fmt::format(" rt{}=[id {} {:#x} {} {}x{} m{} l{} cm={:#x}:{}]", cb, image_id.index,
-                            desc.info.guest_address, vk::to_string(desc.info.pixel_format),
-                            desc.info.size.width, desc.info.size.height, i.resources.levels,
+                            desc.Info().guest_address, vk::to_string(desc.Info().pixel_format),
+                            desc.Info().size.width, desc.Info().size.height, i.resources.levels,
                             i.resources.layers, cmask, texture_cache.IsMeta(cmask) ? "m" : "-");
     }
     if (db_desc.image_id) {
-        line += fmt::format(" db=[id {} {:#x} {} {}x{}]", db_desc.image_id.index, db_desc.desc.info.guest_address,
-                            vk::to_string(db_desc.desc.info.pixel_format), db_desc.desc.info.size.width,
-                            db_desc.desc.info.size.height);
+        line += fmt::format(" db=[id {} {:#x} {} {}x{}]", db_desc.image_id.index, db_desc.desc.Info().guest_address,
+                            vk::to_string(db_desc.desc.Info().pixel_format), db_desc.desc.Info().size.width,
+                            db_desc.desc.Info().size.height);
     }
     if (kind[0] == 'd' && kind[1] == 'r') {
         const auto* gp = static_cast<const GraphicsPipeline*>(pipeline);
@@ -1633,6 +1633,7 @@ void Rasterizer::ResetBindings(bool is_compute) {
     bound_images.clear();
     bound_buffers.clear();
     needs_barrier = false;
+    desc_memo.NextDraw();
 }
 
 bool Rasterizer::IsComputeMetaClear(const Pipeline* pipeline) {
@@ -1985,7 +1986,7 @@ void Rasterizer::BindTextures(const Shader::Info& stage, Shader::Backend::Bindin
         for (auto i = 0; i < num_bindings; i++) {
             auto& [image_id, desc] = image_bindings[num_images++];
             const u64 t0 = VideoCore::Perf::ProfT(prof);
-            std::construct_at(&desc, tsharp, image_desc);
+            desc_memo.Texture(&desc, tsharp, image_desc);
 
             if (mip_fallback_mode == Shader::MipStorageFallbackMode::ConstantIndex) {
                 ASSERT(num_bindings == 1);

@@ -293,8 +293,17 @@ void TextureCache::InvalidateMemory(VAddr addr, size_t size, bool from_cp) {
     }
 }
 
+/// nhlport: NHLPORT_FIRST_SHELF=verify found a difference between the short and the full search.
+static void NoteShelfDifference(const char* where, VAddr address, u64 size) {
+    Speed::Count(Speed::shelf_diff);
+    const u64 n = Speed::shelf_diff.load(std::memory_order_relaxed);
+    if (n <= 50 || n % 5000 == 0) {
+        LOG_ERROR(Render, "first shelf differs #{}: {} @ {:#x} size {:#x}", n, where, address, size);
+    }
+}
+
 void TextureCache::InvalidateMemoryFromGPU(VAddr address, size_t max_size) {
-    ForEachImageInRegion(address, max_size, [&](ImageId image_id, Image& image) {
+    const auto invalidate = [&](ImageId image_id, Image& image) {
         // Only consider images that match base address.
         // TODO: Maybe also consider subresources
         if (image.info.guest_address != address) {
@@ -322,7 +331,24 @@ void TextureCache::InvalidateMemoryFromGPU(VAddr address, size_t max_size) {
         }
         Diag::C::tc_gpu_inval.fetch_add(1, std::memory_order_relaxed);
         image.flags |= ImageFlagBits::GpuDirty;
-    });
+    };
+    if (Speed::FirstShelf()) { // nhlport: only images that start at the address count
+        ForEachImageStartingAt(address, max_size, invalidate);
+        return;
+    }
+    if (Speed::first_shelf_verify) [[unlikely]] {
+        SmallVector<ImageId, 8> full, shelf;
+        ForEachImageInRegion(address, max_size, [&](ImageId id, Image& image) {
+            if (image.info.guest_address == address) {
+                full.push_back(id);
+            }
+        });
+        ForEachImageStartingAt(address, max_size, [&](ImageId id, Image&) { shelf.push_back(id); });
+        if (!std::equal(full.begin(), full.end(), shelf.begin(), shelf.end())) {
+            NoteShelfDifference("gpu write", address, max_size);
+        }
+    }
+    ForEachImageInRegion(address, max_size, invalidate);
 }
 
 bool TextureCache::HasImageInRegion(VAddr cpu_addr, size_t size) {
@@ -853,34 +879,29 @@ ImageId TextureCache::ExpandImage(const ImageInfo& info, ImageId image_id) {
 }
 
 ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
-    const auto& info = desc.info;
+    const auto& info = desc.Info();
     ASSERT(info.guest_address != 0);
-
-    SmallVector<ImageId, 8> image_ids;
-    ForEachImageInRegion(info.guest_address, info.guest_size,
-                         [&](ImageId image_id, Image& image) { image_ids.push_back(image_id); });
 
     ImageId image_id{};
 
     // Check for a perfect match first
-    for (const auto& cache_id : image_ids) {
-        auto& cache_image = slot_images[cache_id];
+    const auto is_match = [&](const Image& cache_image) {
         if (cache_image.info.guest_address != info.guest_address) {
-            continue;
+            return false;
         }
         if (cache_image.info.guest_size != info.guest_size) {
-            continue;
+            return false;
         }
         if (cache_image.info.size != info.size) {
-            continue;
+            return false;
         }
         if (!IsVulkanFormatCompatible(cache_image.info.pixel_format, info.pixel_format) ||
             (cache_image.info.type != info.type && info.size != Extent3D{1, 1, 1})) {
-            continue;
+            return false;
         }
-        if (exact_fmt && info.pixel_format != cache_image.info.pixel_format) {
-            continue;
-        }
+        return !exact_fmt || info.pixel_format == cache_image.info.pixel_format;
+    };
+    const auto pick = [&](ImageId cache_id, const Image& cache_image) {
         if (image_id) {
             // nhlport: two cached images match the same address and size (aliases that were
             // never freed); the last one wins. Count and sample these ambiguous picks.
@@ -902,6 +923,48 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
             NoteStaleAlias(image_id);
         }
         image_id = cache_id;
+    };
+
+    // nhlport: a perfect match has the same start address, so it is listed in the page of that
+    // address. Look there first; the walk over all pages is only needed without a match.
+    SmallVector<ImageId, 8> image_ids;
+    if (Speed::FirstShelf()) {
+        Speed::Count(Speed::finds);
+        ForEachImageStartingAt(info.guest_address, info.guest_size,
+                               [&](ImageId cache_id, Image& cache_image) {
+                                   if (is_match(cache_image)) {
+                                       pick(cache_id, cache_image);
+                                   }
+                               });
+        if (!image_id) {
+            Speed::Count(Speed::finds_long);
+        }
+    }
+    if (!image_id) {
+        ForEachImageInRegion(info.guest_address, info.guest_size,
+                             [&](ImageId id, Image& image) { image_ids.push_back(id); });
+        for (const auto& cache_id : image_ids) {
+            const auto& cache_image = slot_images[cache_id];
+            if (is_match(cache_image)) {
+                pick(cache_id, cache_image);
+            }
+        }
+    }
+    if (Speed::first_shelf_verify) [[unlikely]] {
+        Speed::Count(Speed::finds);
+        if (!image_id) {
+            Speed::Count(Speed::finds_long);
+        }
+        ImageId shelf_id{};
+        ForEachImageStartingAt(info.guest_address, info.guest_size,
+                               [&](ImageId cache_id, Image& cache_image) {
+                                   if (is_match(cache_image)) {
+                                       shelf_id = cache_id;
+                                   }
+                               });
+        if (shelf_id != image_id) {
+            NoteShelfDifference("lookup", info.guest_address, info.guest_size);
+        }
     }
 
     // Try to resolve overlaps (if any)
@@ -1018,12 +1081,12 @@ ImageView& TextureCache::FindRenderTarget(ImageId image_id, const ImageDesc& des
     UpdateImage(image_id, true);
 
     // Register meta data for this color buffer
-    if (desc.info.meta_info.cmask_addr) {
-        LinkMeta(image, MetaType::CMask, desc.info.meta_info.cmask_addr);
+    if (desc.Info().meta_info.cmask_addr) {
+        LinkMeta(image, MetaType::CMask, desc.Info().meta_info.cmask_addr);
     }
 
-    if (desc.info.meta_info.fmask_addr) {
-        LinkMeta(image, MetaType::FMask, desc.info.meta_info.fmask_addr);
+    if (desc.Info().meta_info.fmask_addr) {
+        LinkMeta(image, MetaType::FMask, desc.Info().meta_info.fmask_addr);
     }
 
     return image.FindView(desc.view_info, false);
@@ -1037,29 +1100,44 @@ ImageView& TextureCache::FindDepthTarget(ImageId image_id, const ImageDesc& desc
     UpdateImage(image_id, true);
 
     // Register meta data for this depth buffer
-    if (desc.info.meta_info.htile_addr) {
-        LinkMeta(image, MetaType::HTile, desc.info.meta_info.htile_addr,
+    if (desc.Info().meta_info.htile_addr) {
+        LinkMeta(image, MetaType::HTile, desc.Info().meta_info.htile_addr,
                  image.info.meta_info.htile_clear_mask);
     }
 
     // If there is a stencil attachment, link depth and stencil.
-    if (desc.info.stencil_addr != 0) {
+    if (desc.Info().stencil_addr != 0) {
+        const VAddr stencil_addr = desc.Info().stencil_addr;
+        const u32 stencil_size = desc.Info().stencil_size;
         ImageId stencil_id{};
-        ForEachImageInRegion(
-            desc.info.stencil_addr, desc.info.stencil_size, [&](ImageId image_id, Image& image) {
-                if (image.info.guest_address != desc.info.stencil_addr) {
-                    return;
-                }
-                if (image.info.pixel_format == vk::Format::eUndefined ||
-                    Vulkan::LiverpoolToVK::IsFormatStencilCompatible(image.info.pixel_format)) {
-                    stencil_id = image_id;
-                }
-            });
+        const auto pick_stencil = [&](ImageId image_id, Image& image) {
+            if (image.info.guest_address != stencil_addr) {
+                return;
+            }
+            if (image.info.pixel_format == vk::Format::eUndefined ||
+                Vulkan::LiverpoolToVK::IsFormatStencilCompatible(image.info.pixel_format)) {
+                stencil_id = image_id;
+            }
+        };
+        if (Speed::FirstShelf()) { // nhlport: only images that start at the address count
+            ForEachImageStartingAt(stencil_addr, stencil_size, pick_stencil);
+        } else {
+            ForEachImageInRegion(stencil_addr, stencil_size, pick_stencil);
+        }
+        if (Speed::first_shelf_verify) [[unlikely]] {
+            const ImageId full_id = stencil_id;
+            stencil_id = {};
+            ForEachImageStartingAt(stencil_addr, stencil_size, pick_stencil);
+            if (stencil_id != full_id) {
+                NoteShelfDifference("stencil", stencil_addr, stencil_size);
+            }
+            stencil_id = full_id;
+        }
         if (!stencil_id) {
             ImageInfo info{};
-            info.guest_address = desc.info.stencil_addr;
-            info.guest_size = desc.info.stencil_size;
-            info.size = desc.info.size;
+            info.guest_address = desc.Info().stencil_addr;
+            info.guest_size = desc.Info().stencil_size;
+            info.size = desc.Info().size;
             stencil_id = TimedInsert([&] { return slot_images.Insert(instance, runtime, slot_image_views, info); });
             RegisterImage(stencil_id);
         }

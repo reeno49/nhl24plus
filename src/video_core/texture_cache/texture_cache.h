@@ -15,6 +15,7 @@
 #include "shader_recompiler/resource.h"
 #include "video_core/texture_cache/blit_helper.h"
 #include "video_core/perf_counters.h"
+#include "video_core/speed_switch.h"
 #include "video_core/texture_cache/image.h"
 #include "video_core/texture_cache/image_view.h"
 #include "video_core/texture_cache/sampler.h"
@@ -78,23 +79,33 @@ public:
     };
 
     struct ImageDesc {
-        ImageInfo info;
+        /// nhlport: description kept elsewhere (DescMemo), or null when it is in `own_info`.
+        const ImageInfo* kept_info{};
+        union {
+            ImageInfo own_info;
+        };
         ImageViewInfo view_info;
         BindingType type{BindingType::Texture};
 
-        ImageDesc() = default;
+        const ImageInfo& Info() const noexcept {
+            return kept_info ? *kept_info : own_info;
+        }
+
+        ImageDesc() {}
+        ImageDesc(const ImageInfo* kept, const ImageViewInfo& view, BindingType type_)
+            : kept_info{kept}, view_info{view}, type{type_} {}
         ImageDesc(const AmdGpu::Image& image, const Shader::ImageResource& desc)
-            : info{image, desc}, view_info{image, desc},
+            : own_info{image, desc}, view_info{image, desc},
               type{desc.is_written ? BindingType::Storage : BindingType::Texture} {}
         ImageDesc(const AmdGpu::ColorBuffer& buffer, AmdGpu::CbDbExtent hint)
-            : info{buffer, hint}, view_info{buffer}, type{BindingType::RenderTarget} {}
+            : own_info{buffer, hint}, view_info{buffer}, type{BindingType::RenderTarget} {}
         ImageDesc(const AmdGpu::DepthBuffer& buffer, AmdGpu::DepthView view,
                   AmdGpu::DepthControl ctl, VAddr htile_address, AmdGpu::CbDbExtent hint,
                   bool write_buffer = false)
-            : info{buffer, view.NumSlices(), htile_address, hint, write_buffer},
+            : own_info{buffer, view.NumSlices(), htile_address, hint, write_buffer},
               view_info{buffer, view, ctl}, type{BindingType::DepthTarget} {}
         ImageDesc(const Libraries::VideoOut::BufferAttributeGroup& group, VAddr cpu_address)
-            : info{group, cpu_address}, type{BindingType::VideoOut} {}
+            : own_info{group, cpu_address}, type{BindingType::VideoOut} {}
     };
     static_assert(std::is_trivially_destructible_v<ImageDesc>);
 
@@ -380,6 +391,27 @@ public:
         for (const auto& entry : it->entries) {
             if (entry.key == key) {
                 func(entry.id, slot_images[entry.id]);
+            }
+        }
+    }
+
+    /// nhlport: the images ForEachImageInRegion(cpu_addr, size) would report whose start address is
+    /// exactly cpu_addr, in the same order. An image is listed in the page of its start address, so
+    /// one page is enough. func(ImageId, Image&).
+    template <typename Func>
+    void ForEachImageStartingAt(VAddr cpu_addr, size_t size, Func&& func) {
+        const auto it = page_table.find(cpu_addr >> Traits::PAGE_BITS);
+        if (it == nullptr) {
+            return;
+        }
+        const u32 key = u32(cpu_addr >> 8);
+        for (const auto& entry : it->entries) {
+            if (entry.key != key || !entry.Overlaps(cpu_addr, size)) {
+                continue;
+            }
+            Image& image = slot_images[entry.id];
+            if (image.info.guest_address == cpu_addr) {
+                func(entry.id, image);
             }
         }
     }

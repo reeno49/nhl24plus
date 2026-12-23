@@ -17,6 +17,7 @@
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/amdgpu/pm4_cmds.h"
 #include "video_core/perf_counters.h"
+#include "video_core/speed_switch.h"
 #include "video_core/renderdoc.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
 #include <algorithm>
@@ -364,6 +365,7 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                     // There is no evidence that GPU CP drives flip events by parsing
                     // special NOP packets. For convenience lets assume that it does.
                     VideoCore::Perf::gpu_frame.fetch_add(1, std::memory_order_relaxed);
+                    VideoCore::Speed::NextFrame();
                     Diag::OnGpuFrameBoundary();
                     Platform::IrqC::Instance()->Signal(Platform::InterruptId::GfxFlip);
                     break;
@@ -376,6 +378,7 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                     // which processes the fences; without it the ice, players and textures
                     // never arrive and the game eventually deadlocks.
                     VideoCore::Perf::gpu_frame.fetch_add(1, std::memory_order_relaxed);
+                    VideoCore::Speed::NextFrame();
                     Diag::OnGpuFrameBoundary();
                     Platform::IrqC::Instance()->Signal(Platform::InterruptId::GfxFlip);
                     Platform::IrqC::Instance()->Signal(Platform::InterruptId::GfxEop);

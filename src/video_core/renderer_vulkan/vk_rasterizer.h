@@ -10,6 +10,7 @@
 #include "video_core/perf_counters.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
+#include "video_core/texture_cache/desc_memo.h"
 #include "video_core/texture_cache/texture_cache.h"
 
 #include <memory>
@@ -212,6 +213,7 @@ private:
     std::array<ImageBinding, Shader::NUM_IMAGES> image_bindings;
     std::array<ImageBinding, AmdGpu::NUM_COLOR_BUFFERS> cb_descs;
     ImageBinding db_desc;
+    VideoCore::DescMemo desc_memo; ///< nhlport: finished descriptions (NHLPORT_DESC_MEMO)
 
     boost::container::static_vector<vk::DescriptorImageInfo, Shader::NUM_IMAGES> image_infos;
     boost::container::static_vector<vk::DescriptorBufferInfo, Shader::NUM_BUFFERS> buffer_infos;

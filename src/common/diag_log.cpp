@@ -42,6 +42,7 @@
 #include "common/path_util.h"
 #include "common/thread.h"
 #include "video_core/perf_counters.h"
+#include "video_core/speed_switch.h"
 #include "video_core/draw_census.h" // nhlport stage 12a
 
 namespace Diag {
@@ -135,6 +136,7 @@ struct Counters {
     std::array<u64, VideoCore::Perf::SpecCountN> spec; // stage 10b
     std::array<u64, VideoCore::Perf::BiCountN> bufin;  // stage 11a
     u64 dt_draws, dt_waits, dt_wait_ns, dt_full, dt_busy_ns; // draw recorder thread
+    u64 sw_finds, sw_long, sw_shelf_diff, sw_memo_hit, sw_memo_miss, sw_memo_diff; // speed_switch.h
 };
 
 /// A compute dispatch kind replaced by an emulator fast path (one entry per kind + shader).
@@ -232,6 +234,13 @@ Counters Snapshot() {
     c.dt_wait_ns = ld(P::dt_wait_ns);
     c.dt_full = ld(P::dt_full);
     c.dt_busy_ns = ld(P::dt_busy_ns);
+    namespace Sw = VideoCore::Speed;
+    c.sw_finds = ld(Sw::finds);
+    c.sw_long = ld(Sw::finds_long);
+    c.sw_shelf_diff = ld(Sw::shelf_diff);
+    c.sw_memo_hit = ld(Sw::memo_hit);
+    c.sw_memo_miss = ld(Sw::memo_miss);
+    c.sw_memo_diff = ld(Sw::memo_diff);
     for (u32 i = 0; i < P::ProfPhaseCount; ++i) {
         c.prof[i] = ld(P::prof_ns[i]);
     }
@@ -444,7 +453,8 @@ constexpr const char* FramesHeader =
     "s_tgt_find,s_tex_find,s_tex_view,s_tex_transit,s_buf_stream,s_buf_arena,s_buf_special,"
     "s_buf_inval,s_buf_access,stream_n,stream_kb,"
     "pp_key,pp_rtinfo,pp_spec,pp_key2,pp_lookup,pp_calls,pp_memo_hit,pp_memo_miss,"
-    "flags,dt_draws,dt_waits,dt_wait_ms,dt_full,dt_busy_ms";
+    "flags,dt_draws,dt_waits,dt_wait_ms,dt_full,dt_busy_ms,"
+    "sw_finds,sw_long,sw_shelf_diff,sw_memo_hit,sw_memo_miss,sw_memo_diff,sw_state";
 
 u8 SlotFor(std::string_view name, bool& is_key) {
     is_key = true;
@@ -2396,6 +2406,7 @@ void Init() {
         "NHLPORT_WRITEDATA_FAULT", "NHLPORT_VTX_KILL",   "NHLPORT_DIAG_FRAMES",
         "NHLPORT_DIAG_INTERVAL",
         "NHLPORT_DRAW_PROF", "NHLPORT_DRAW_PROF_SUB", "NHLPORT_GPU_PIN", "NHLPORT_VBLANK",
+        "NHLPORT_FIRST_SHELF", "NHLPORT_DESC_MEMO",
     };
     std::string env_line;
     for (const char* name : env_names) {
@@ -3241,6 +3252,12 @@ void OnFramePresented(double dt_ms, u32 vo_width, u32 vo_height, u32 flip_pendin
                                    d(&Counters::dt_waits),
                                    double(d(&Counters::dt_wait_ns)) / 1e6, d(&Counters::dt_full),
                                    double(d(&Counters::dt_busy_ns)) / 1e6));
+            // nhlport speed switches: lookups and differences, then the state (speed_switch.h).
+            row.insert(row.size() - 1,
+                       fmt::format(",{},{},{},{},{},{},{}", d(&Counters::sw_finds),
+                                   d(&Counters::sw_long), d(&Counters::sw_shelf_diff),
+                                   d(&Counters::sw_memo_hit), d(&Counters::sw_memo_miss),
+                                   d(&Counters::sw_memo_diff), VideoCore::Speed::StateBits()));
         }
         std::scoped_lock lk{s.frame_mutex};
         s.frames_buf += row;
