@@ -326,7 +326,7 @@ public:
         return false;
     }
 
-    /// nhlport: bytes the metadata surface takes, 0 when not known (only tracked for CMASK).
+    /// nhlport: bytes the metadata surface takes, 0 when not known. For HTILE: one slice, no padding.
     u32 MetaSize(VAddr address) const {
         const auto it = surface_metas.find(address);
         return it != surface_metas.end() ? it->second.size : 0;

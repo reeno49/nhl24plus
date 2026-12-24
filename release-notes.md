@@ -3,9 +3,6 @@
 ## What is new
 - **NHL24+ on 1.60:** the updated rosters and the new salary cap now work on game version 1.60 as well as 1.00. The right roster is picked by itself
 - **Separate saves:** NHL24+ keeps its own saves for 1.60, so your 1.00 Franchises stay as they are and are still there when you go back
-- Cleaned up some damaged data inside the NHL24+ roster file. Players, teams and contracts are unchanged
-- **Draft picks fixed:** a new Franchise now gets the updated draft picks. Franchises you already started keep their old ones
-- **Creation Zone crash fixed:** opening Create Player no longer closes the game
 
 ## Updating from 0.2.2
 - Your saves and settings stay as they are
