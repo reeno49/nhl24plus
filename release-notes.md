@@ -1,18 +1,17 @@
-**Early beta.** A smaller update with fixes. Install or update it through [RecompLauncher](https://recomplauncher.com).
+**Early beta.** A fixes-only update. Install or update it through [RecompLauncher](https://recomplauncher.com).
 
-## What is new
-- **Linux (Wine/Proton):** the game no longer gets stuck on "Checking" after the title screen
-- **Going back from 1.60:** tick "Remove the 1.60 update?" in setup to play version 1.00 again. The update is renamed, not deleted, and your saves are kept. The tick stays on, so turn it off before you add 1.60 again
-- Setting up again keeps the 1.60 update unless you tick that box
-- The window title shows which version you are running
-- Setup and settings texts are in plainer words
-- The Language list only shows languages NHL 24 has
-- Logs say more about what went wrong, and hide email addresses as well as your user name, on Linux too
+## What is fixed
+- Graphics mistakes that are a likely cause of long freezes and the "Device lost" crash during games
+- Changing the size of the game window no longer risks freezing or crashing the game
+- Sticks and triggers react a little sooner
+- Two players on one PC: the second player's triggers should no longer stop working partway through a game
+- NHL24+: the game no longer crashes when you open Create Player. You still can't add your own skaters or goalies there (the updated rosters use up the game's limit), so set Rosters to Stock for that
+- NHL24+: a new Franchise gets the updated draft picks. Franchises already started keep theirs
+- Cleaned up some damaged data in the NHL24+ roster file. Players, teams and contracts are unchanged
 
-## Updating from 0.2.0
+## Updating from 0.2.1
 - Your saves and settings stay as they are
-- RecompLauncher may ask about the new "Remove the 1.60 update?" option. Leave it off if you never added the 1.60 update
-- If you turned 1.60 off by renaming its folder, tick "Remove the 1.60 update?" once so it doesn't come back
+- If you changed the roster in the game, you keep your own copy, so the two roster fixes don't reach it and Create Player can still crash
 
 ## Known issues
 - Stuck at the opening faceoff: turn **Reduce stutter** off. This doesn't fix it for everyone

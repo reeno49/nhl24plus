@@ -2,7 +2,7 @@
 
 What changed for players in each version. Newest first.
 
-## 0.2.2-beta (not released yet)
+## 0.2.2-beta (2026-12-23)
 
 ### Fixed
 - Fixed graphics mistakes that are a likely cause of long freezes and the "Device lost" crash during games.
