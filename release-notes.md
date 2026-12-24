@@ -7,7 +7,7 @@
 - **Draft picks fixed:** a new Franchise now gets the updated draft picks. Franchises you already started keep their old ones
 - **Creation Zone crash fixed:** opening Create Player no longer closes the game
 
-## Updating from 0.2.1
+## Updating from 0.2.2
 - Your saves and settings stay as they are
 - **Already on 1.60 with NHL24+ picked?** Until now you got the original rosters there. After updating you get NHL24+ with new, separate saves. Your old saves aren't gone: set **Rosters** to **Stock** to play them
 - A Franchise started on 1.00 doesn't show up on 1.60, and roster changes you made in the game on 1.00 don't carry over
